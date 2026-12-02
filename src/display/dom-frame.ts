@@ -1186,7 +1186,15 @@ function renderWebNode(
       const img = document.createElement("img")
       img.className = "web-node-image"
       img.src = src
+      img.draggable = false
       if (node.text) img.alt = node.text
+      if (node.widthPx != null && node.widthPx > 0) {
+        img.style.width = `${node.widthPx}px`
+        img.style.maxWidth = "none"
+      }
+      if (node.heightPx != null && node.heightPx > 0) {
+        img.style.height = `${node.heightPx}px`
+      }
       el.appendChild(img)
     } else {
       // A rejected or missing `src` must still say why, rather than leaving a blank pane.
@@ -1198,10 +1206,68 @@ function renderWebNode(
   if (node.action) {
     const action = node.action
     el.classList.add("web-node-clickable")
-    el.addEventListener("click", event => {
-      event.stopPropagation()
-      onPaneAction?.(pane.id, action, node.id ? { id: node.id } : {})
-    })
+    if (node.kind === "image") {
+      const imgCoords = (event: MouseEvent): { x: number; y: number; width: number; height: number } | null => {
+        const img = el.querySelector<HTMLImageElement>(":scope > img.web-node-image")
+        if (!img) return null
+        const rect = img.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return null
+        const relX = Math.max(0, Math.min(rect.width, event.clientX - rect.left))
+        const relY = Math.max(0, Math.min(rect.height, event.clientY - rect.top))
+        const width = img.naturalWidth || Math.round(rect.width)
+        const height = img.naturalHeight || Math.round(rect.height)
+        return {
+          x: Math.round((relX / rect.width) * width),
+          y: Math.round((relY / rect.height) * height),
+          width,
+          height,
+        }
+      }
+      let dragStart: { x: number; y: number; clientX: number; clientY: number } | null = null
+      let suppressNextClick = false
+      el.addEventListener("mousedown", event => {
+        if (event.button !== 0) return
+        const pt = imgCoords(event)
+        if (pt) dragStart = { x: pt.x, y: pt.y, clientX: event.clientX, clientY: event.clientY }
+      })
+      el.addEventListener("mouseup", event => {
+        const start = dragStart
+        dragStart = null
+        if (!start || event.button !== 0) return
+        if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 6) return
+        const end = imgCoords(event)
+        if (!end) return
+        event.stopPropagation()
+        suppressNextClick = true
+        onPaneAction?.(pane.id, action, {
+          ...(node.id ? { id: node.id } : {}),
+          drag: true,
+          x0: start.x,
+          y0: start.y,
+          x1: end.x,
+          y1: end.y,
+          width: end.width,
+          height: end.height,
+        })
+      })
+      el.addEventListener("click", event => {
+        event.stopPropagation()
+        if (suppressNextClick) {
+          suppressNextClick = false
+          return
+        }
+        const pt = imgCoords(event)
+        onPaneAction?.(pane.id, action, {
+          ...(node.id ? { id: node.id } : {}),
+          ...(pt ?? {}),
+        })
+      })
+    } else {
+      el.addEventListener("click", event => {
+        event.stopPropagation()
+        onPaneAction?.(pane.id, action, node.id ? { id: node.id } : {})
+      })
+    }
   }
   if (node.drag != null) wireWebDrag(el, node.drag)
   if (node.dropAction) wireWebDrop(el, node, node.dropAction, pane, onPaneAction)

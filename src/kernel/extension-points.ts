@@ -226,6 +226,9 @@ export type WebNodeModel = {
   text?: string
   /** Picture location for `image`. `file:` or `data:` only; other schemes are dropped. */
   src?: string
+  /** Optional explicit CSS pixel dimensions for `image` (bypasses fit-to-pane max-width for zoom). */
+  widthPx?: number
+  heightPx?: number
   /** Theme face name, resolved by the host against the active theme. */
   face?: string
   /** 0..1 fill fraction, only meaningful for `bar`. */

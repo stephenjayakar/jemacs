@@ -573,6 +573,65 @@ describe("web surface image nodes", () => {
       expect(dom.windows.textContent).toContain("blocked")
     }
   })
+
+  test("applies explicit widthPx/heightPx and reports click and drag coordinates in natural pixels", () => {
+    const actions: Array<{ action: string; payload?: Record<string, string | number | boolean> }> = []
+    modes.delete(IMAGE_MODE)
+    defineMode({
+      name: IMAGE_MODE,
+      parent: "text",
+      webSurface: () => ({
+        kind: "web" as const,
+        nodes: [{
+          kind: "image" as const,
+          id: "page-0",
+          src: "data:image/png;base64,iVBORw0KGgo=",
+          widthPx: 600,
+          heightPx: 800,
+          action: "click-page",
+        }],
+      }),
+    })
+    const editor = makeEditor()
+    const buffer = editor.scratch("*image*", "page", IMAGE_MODE, false)
+    editor.switchToBuffer(buffer.id)
+    const dom = targets()
+    presentDomFrame(
+      dom,
+      serializeDisplayModel(buildDisplayModel(editor, {
+        viewport: { rows: 24, cols: 100 },
+        hostCapabilities: { unit: "pixels", mouse: true, clipboard: true, osc52: false, richTables: true, webSurfaces: true },
+      })),
+      undefined,
+      (_winId, action, payload) => actions.push({ action, payload }),
+    )
+    const nodeEl = dom.windows.querySelector(".web-node-image") as HTMLElement
+    const img = dom.windows.querySelector("img.web-node-image") as HTMLImageElement
+    expect(img.style.width).toBe("600px")
+    expect(img.style.height).toBe("800px")
+    expect(img.style.maxWidth).toBe("none")
+
+    // Stub rendered rect (300x400) and natural PNG size (600x800) to verify scaling.
+    Object.defineProperty(img, "naturalWidth", { value: 600 })
+    Object.defineProperty(img, "naturalHeight", { value: 800 })
+    img.getBoundingClientRect = () => ({ left: 10, top: 20, width: 300, height: 400, right: 310, bottom: 420, x: 10, y: 20, toJSON: () => ({}) })
+
+    nodeEl.dispatchEvent(new window.MouseEvent("click", { bubbles: true, clientX: 160, clientY: 220 }))
+    expect(actions[0]).toEqual({
+      action: "click-page",
+      payload: { id: "page-0", x: 300, y: 400, width: 600, height: 800 },
+    })
+
+    // Drag across the image reports x0/y0 -> x1/y1 with drag: true and suppresses the trailing click.
+    nodeEl.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 60, clientY: 120 }))
+    nodeEl.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 210, clientY: 220 }))
+    nodeEl.dispatchEvent(new window.MouseEvent("click", { bubbles: true, clientX: 210, clientY: 220 }))
+    expect(actions).toHaveLength(2)
+    expect(actions[1]).toEqual({
+      action: "click-page",
+      payload: { id: "page-0", drag: true, x0: 100, y0: 200, x1: 400, y1: 400, width: 600, height: 800 },
+    })
+  })
 })
 
 /**
