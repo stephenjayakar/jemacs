@@ -185,7 +185,7 @@ function selectedVisualRows(editor: Editor, pane: LogicalPane, maxLines: number,
     displayLines,
     fromLine: lineRange.fromLine,
     toLine: lineRange.toLine,
-    ...(pixel ? { ...pixelRowCounts(pixel, displayLines, dFontLockSpans, lineRange.fromLine, lineRange.toLine, pane.displayLineKinds, pane.displayLineImages), lineHeight: pixel.lineHeight } : {}),
+    ...(pixel ? { ...pixelRowCounts(pixel, displayLines, dFontLockSpans, lineRange.fromLine, lineRange.toLine, pane.displayLineKinds, pane.displayLineImages, pane.displayLineMath, pane.displayInlineMath), lineHeight: pixel.lineHeight } : {}),
   })
 }
 

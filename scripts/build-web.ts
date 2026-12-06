@@ -20,12 +20,15 @@ export async function buildWebAssets(): Promise<void> {
   // rewrite the relative hrefs the Electron build uses.
   const html = (await readFile(join(root, "src/electron/renderer.html"), "utf8"))
     .replace(`href="xterm.css"`, `href="/xterm.css"`)
+    .replace(`href="katex.min.css"`, `href="/katex.min.css"`)
     .replace(`href="renderer.css"`, `href="/renderer.css"`)
     .replace(`src="renderer.js"`, `src="/renderer.js"`)
   await writeFile(join(out, "renderer.html"), html)
 
   await cp(join(root, "src/electron/renderer.css"), join(out, "renderer.css"))
   await cp(join(root, "node_modules/@xterm/xterm/css/xterm.css"), join(out, "xterm.css"))
+  await cp(join(root, "node_modules/katex/dist/katex.min.css"), join(out, "katex.min.css"))
+  await cp(join(root, "node_modules/katex/dist/fonts"), join(out, "fonts"), { recursive: true })
 }
 
 if (import.meta.main) {

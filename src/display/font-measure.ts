@@ -10,12 +10,13 @@
  */
 
 import type { SerializedDisplayModel, SerializedPane, SerializedWindowNode } from "./serialize"
-import { PRELOAD_CHARS, domFontDefaults, fontKey, fontSpecFor } from "./font-metrics"
+import { MATH_HEIGHT_BATCH_KEY, MATH_WIDTH_BATCH_KEY, PRELOAD_CHARS, domFontDefaults, fontKey, fontSpecFor } from "./font-metrics"
 
 export type FontMetricsBatch = Record<string, Record<string, number>>
 
 export class FontMeasurer {
   private readonly known = new Map<string, Set<string>>()
+  private readonly knownMath = new Map<string, { w: number; h: number }>()
   private ctx: CanvasRenderingContext2D | null = null
 
   constructor(private readonly send: (batch: FontMetricsBatch, reset: boolean) => void) {
@@ -34,6 +35,7 @@ export class FontMeasurer {
       addChars(want, fontKey(fontSpecFor({}, paneDefaults)), PRELOAD_CHARS)
       if (!pane.textColumn) return
       for (const chunk of pane.body.chunks) {
+        if (chunk.math) continue
         const key = fontKey(fontSpecFor(chunk, paneDefaults))
         addChars(want, key, chunk.text)
         if (!this.known.has(key)) addChars(want, key, PRELOAD_CHARS)
@@ -41,16 +43,44 @@ export class FontMeasurer {
     }
     forEachPane(model.windows, visit)
     for (const frame of model.childFrames ?? []) visit(frame.pane)
-    const batch = this.measure(want)
-    if (batch) this.send(batch, false)
+    const batch = this.measure(want) ?? {}
+    let any = Object.keys(batch).length > 0
+    if (this.measureMountedMath(batch)) any = true
+    if (any) this.send(batch, false)
   }
 
   private remeasureAll(): void {
     const want = new Map<string, Set<string>>()
     for (const [key, chars] of this.known) want.set(key, new Set(chars))
     this.known.clear()
-    const batch = this.measure(want)
-    if (batch) this.send(batch, true)
+    this.knownMath.clear()
+    const batch = this.measure(want) ?? {}
+    let any = Object.keys(batch).length > 0
+    if (this.measureMountedMath(batch)) any = true
+    if (any) this.send(batch, true)
+  }
+
+  /** Measure rendered KaTeX boxes in the live DOM so pixel wrap and row costs match Chromium. */
+  private measureMountedMath(batch: FontMetricsBatch): boolean {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false
+    const els = document.querySelectorAll<HTMLElement>("[data-math-key]")
+    if (!els.length) return false
+    let any = false
+    for (const el of Array.from(els)) {
+      const key = el.dataset?.mathKey
+      if (!key) continue
+      const rect = el.getBoundingClientRect()
+      const w = Math.round(rect.width * 10) / 10
+      const h = Math.round(rect.height * 10) / 10
+      if (w <= 0 && h <= 0) continue
+      const prev = this.knownMath.get(key)
+      if (prev && Math.abs(prev.w - w) < 0.6 && Math.abs(prev.h - h) < 0.6) continue
+      this.knownMath.set(key, { w, h })
+      ;(batch[MATH_WIDTH_BATCH_KEY] ??= {})[key] = w
+      ;(batch[MATH_HEIGHT_BATCH_KEY] ??= {})[key] = h
+      any = true
+    }
+    return any
   }
 
   private measure(want: Map<string, Set<string>>): FontMetricsBatch | null {

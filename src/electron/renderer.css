@@ -185,3 +185,50 @@ html, body { margin: 0; height: 100%; font-size: 14px; font-family: var(--jemacs
   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
   pointer-events: none;
 }
+/* Inline & display LaTeX math (markdown-enable-math, Obsidian Live Preview). */
+.jemacs-math {
+  display: inline-block;
+  vertical-align: baseline;
+  line-height: 1;
+  cursor: text;
+  padding: 0 1px;
+}
+.jemacs-math .katex {
+  font-size: 1.08em;
+}
+.jemacs-math.jemacs-math-display .katex-display {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
+}
+.text-column .body-row.row-math-block {
+  min-height: 0;
+}
+.text-column .body-row.row-math-source {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.text-column .body-row.row-math-source.row-first {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+.text-column .body-row.row-math-source.row-last {
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+.text-column .body-row > .inline-math-block {
+  display: block;
+  text-align: center;
+  padding: 8px 0;
+  overflow-x: auto;
+  cursor: text;
+}
+.text-column .body-row > .inline-math-block.preview {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 12%, transparent);
+}
+.text-column .body-row > .inline-math-block .katex-display {
+  margin: 0;
+}

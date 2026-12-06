@@ -13,9 +13,10 @@ import { defineMode, enterMode, getMode, modeFeature, type FaceName, type FontLo
 import { registeredTreeSitterLanguages, treeSitterFontLock } from "../../src/modes/tree-sitter"
 import { spawnProcess, writeFileText, type SpawnHandle, type SpawnOptions } from "../../src/platform/runtime"
 import { registerTreeSitterGrammars } from "../tree-sitter-grammars"
-import { PIXEL_DISPLAY_LOCAL } from "../../src/display/pixel-wrap"
+import { PIXEL_DISPLAY_LOCAL, type DisplayInlineMath, type DisplayMath } from "../../src/display/pixel-wrap"
 import { saveContextOptions } from "../../src/core/save-context"
 import { findInlineImage, type InlineImage } from "./inline-images"
+import { mathSpanActive, parseMarkdownMath, type MathSpan } from "./math"
 import { markdownYankImage } from "./paste-image"
 import { resolveWikiLink, wikiAnchorOffset, wikiLinkOpensExternally, wikiLinks } from "./wiki-links"
 import { yankMediaHandler } from "../../src/runtime/yank-media"
@@ -98,6 +99,7 @@ defcustom("markdown-uri-types", "sexp", DEFAULT_MARKDOWN_URI_TYPES, "Link types 
 defcustom(MARKDOWN_GFM_LANGUAGE_HISTORY, "sexp", [] as string[], "Languages used in GFM fenced code block prompts.")
 defcustom("markdown-gfm-use-electric-backquote", "boolean", true, "When non-nil, typing ``` at BOL in GFM prompts for a fenced code language.", "text")
 defcustom("markdown-enable-highlighting-syntax", "boolean", true, "When non-nil, fontify ==highlighted== text. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
+defcustom("markdown-enable-math", "boolean", true, "When non-nil, fontify and render $...$ and $$...$$ LaTeX math. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
 defcustom("markdown-enable-wiki-links", "boolean", true, "When non-nil, fontify and follow [[wiki links]]. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
 defcustom("markdown-wiki-link-search-subdirectories", "boolean", false, "When non-nil, search for wiki link targets in subdirectories.", "text")
 defcustom("markdown-display-inline-images", "boolean", true, "Replace image links with inline placeholders in the display layer.", "text")
@@ -113,9 +115,12 @@ defvar("markdown-display-hide-functions", [] as MarkdownHideFn[],
 
 const MARKDOWN_HIDE_MARKUP = "markdown-hide-markup"
 const MARKDOWN_HIDE_URLS = "markdown-hide-urls"
+const MARKDOWN_ENABLE_MATH = "markdown-enable-math"
 const MARKDOWN_FONTIFY_CODE_BLOCKS = "markdown-fontify-code-blocks-natively"
+const EMPTY_MATH_SPANS: MathSpan[] = []
 
 const fencedBlockCache = new WeakMap<BufferModel, { text: string; blocks: FencedCodeBlock[] }>()
+const mathSpanCache = new WeakMap<BufferModel, { text: string; spans: MathSpan[] }>()
 
 function fencedCodeBlocksFor(buffer: BufferModel): FencedCodeBlock[] {
   const cached = fencedBlockCache.get(buffer)
@@ -124,6 +129,38 @@ function fencedCodeBlocksFor(buffer: BufferModel): FencedCodeBlock[] {
   fencedBlockCache.set(buffer, { text: buffer.text, blocks })
   return blocks
 }
+
+function markdownMathEnabled(buffer: BufferModel): boolean {
+  const local = buffer.locals.get(MARKDOWN_ENABLE_MATH)
+  if (typeof local === "boolean") return local
+  return getCustom<boolean>("markdown-enable-math") ?? true
+}
+
+function mathSpansFor(buffer: BufferModel): MathSpan[] {
+  if (!markdownMathEnabled(buffer)) return EMPTY_MATH_SPANS
+  const cached = mathSpanCache.get(buffer)
+  if (cached?.text === buffer.text) return cached.spans
+  const blocks = fencedCodeBlocksFor(buffer)
+  const fmEnd = markdownFrontMatterEndIn(buffer.text)
+  const spans = parseMarkdownMath(buffer.text, blocks, fmEnd)
+  mathSpanCache.set(buffer, { text: buffer.text, spans })
+  return spans
+}
+
+function activeMathIndices(buffer: BufferModel, spans: readonly MathSpan[]): { set: Set<number>; key: string } {
+  if (!spans.length) return { set: EMPTY_INDEX_SET, key: "" }
+  const set = new Set<number>()
+  let key = ""
+  for (let i = 0; i < spans.length; i++) {
+    if (mathSpanActive(spans[i]!, buffer.point, buffer.mark, buffer.markActive)) {
+      set.add(i)
+      key = key ? `${key},${i}` : `${i}`
+    }
+  }
+  return { set, key }
+}
+
+const EMPTY_INDEX_SET = new Set<number>()
 /** `markdown-list-item-bullets`: one glyph per nesting depth, cycled. */
 const LIST_ITEM_BULLETS = ["\u25cf", "\u25ce", "\u25cb", "\u25c6", "\u25c7", "\u25ba", "\u2022"] as const
 /** Bullets for a GUI text column. The glyphs keep the text's font size, so they
@@ -180,6 +217,8 @@ type DisplayFilterResult = {
   unmap?: (n: number) => number
   lineKinds?: Array<string | undefined>
   lineImages?: Array<InlineImage | undefined>
+  lineMath?: Array<DisplayMath | undefined>
+  inlineMath?: DisplayInlineMath[]
 }
 /** Replace buffer range [start, end) with `display` in the display layer. */
 export type MarkupOp = { start: number; end: number; display: string }
@@ -204,6 +243,8 @@ type DisplayFilterCache = {
   hideMarkup: boolean
   hideUrls: boolean
   highlighting: boolean
+  mathEnabled: boolean
+  activeMath: string
   ruleWidth: number
   pixel: boolean
   images: string
@@ -298,7 +339,13 @@ function markdownListDepths(lines: readonly string[]): Array<number | undefined>
  * muted block, a list item `list-<depth>` (its indent and nesting guides).
  * Plain paragraphs have no kind.
  */
-function markdownLineKinds(lines: readonly string[], blocks: readonly FencedCodeBlock[]): Array<string | undefined> {
+function markdownLineKinds(
+  lines: readonly string[],
+  blocks: readonly FencedCodeBlock[],
+  mathSpans: readonly MathSpan[] = EMPTY_MATH_SPANS,
+  activeMath: ReadonlySet<number> = EMPTY_INDEX_SET,
+  hideMarkup = false,
+): Array<string | undefined> {
   const listDepths = markdownListDepths(lines)
   const kinds: Array<string | undefined> = new Array(lines.length)
   const metadataEnd = markdownFrontMatterEnd(lines)
@@ -307,6 +354,17 @@ function markdownLineKinds(lines: readonly string[], blocks: readonly FencedCode
     kinds[block.openLine] = "code-fence-open"
     for (let i = block.openLine + 1; i < block.closeLine; i++) kinds[i] = "code"
     kinds[block.closeLine] = "code-fence-close"
+  }
+  for (let idx = 0; idx < mathSpans.length; idx++) {
+    const span = mathSpans[idx]!
+    if (!span.block) continue
+    const expanded = !hideMarkup || activeMath.has(idx)
+    if (expanded) {
+      for (let i = span.startLine; i <= span.endLine; i++) kinds[i] = "math-source"
+    } else {
+      kinds[span.startLine] = "math-block"
+      for (let i = span.startLine + 1; i <= span.endLine; i++) kinds[i] = "math-block"
+    }
   }
   for (let i = metadataEnd + 1; i < lines.length; i++) {
     if (kinds[i]) continue
@@ -952,7 +1010,15 @@ function collectInlineMarkupHides(
   }
 }
 
-function collectMarkupHides(text: string, hideUrls: boolean, gfm = false, ruleWidth = MARKDOWN_DEFAULT_RULE_WIDTH, pixel = false, highlighting = false): MarkupOp[] {
+function collectMarkupHides(
+  text: string,
+  hideUrls: boolean,
+  gfm = false,
+  ruleWidth = MARKDOWN_DEFAULT_RULE_WIDTH,
+  pixel = false,
+  highlighting = false,
+  mathSpans: readonly MathSpan[] = EMPTY_MATH_SPANS,
+): MarkupOp[] {
   const ops: MarkupOp[] = []
   const lines = text.split("\n")
   const blocks = parseFencedCodeBlocks(text)
@@ -966,10 +1032,22 @@ function collectMarkupHides(text: string, hideUrls: boolean, gfm = false, ruleWi
   for (const block of blocks) {
     if (block.bodyEnd > block.bodyStart) codeBodyRanges.push([block.bodyStart, block.bodyEnd])
   }
+  const mathBlockLines = new Uint8Array(lines.length)
+  const mathRangesByLine = new Map<number, Array<[number, number]>>()
+  for (const span of mathSpans) {
+    if (span.block || span.startLine !== span.endLine) {
+      for (let i = span.startLine; i <= span.endLine; i++) mathBlockLines[i] = 1
+    } else {
+      let list = mathRangesByLine.get(span.startLine)
+      if (!list) mathRangesByLine.set(span.startLine, list = [])
+      list.push([span.start, span.end])
+    }
+  }
   const listDepths = pixel ? markdownListDepths(lines) : undefined
 
   const metadataEnd = markdownFrontMatterEnd(lines)
   for (let lineIdx = metadataEnd + 1; lineIdx < lines.length; lineIdx++) {
+    if (mathBlockLines[lineIdx]) continue
     const line = lines[lineIdx]!
     const lineStart = lineStarts[lineIdx]!
     const lineEnd = lineStart + line.length
@@ -1052,6 +1130,8 @@ function collectMarkupHides(text: string, hideUrls: boolean, gfm = false, ruleWi
     // delimiters go whenever markup hiding is on; URLs additionally need
     // `markdown-hide-urls`.
     const protectedRanges = protectedInlineCodeRanges(line, lineStart)
+    const lineMathRanges = mathRangesByLine.get(lineIdx)
+    if (lineMathRanges) protectedRanges.push(...lineMathRanges)
     collectInlineMarkupHides(line, lineStart, hideUrls, protectedRanges, ops, gfm, highlighting)
   }
   return mergeMarkupOps(ops)
@@ -1113,6 +1193,11 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   const ruleWidth = markdownRuleWidth(buffer)
   const pixel = markdownPixelDisplay(buffer)
   const highlighting = markdownHighlightingSyntax()
+  const mathEnabled = markdownMathEnabled(buffer)
+  const mathSpans = mathEnabled ? mathSpansFor(buffer) : EMPTY_MATH_SPANS
+  const activeMath = pixel && hideMarkup && mathSpans.length
+    ? activeMathIndices(buffer, mathSpans)
+    : { set: EMPTY_INDEX_SET, key: "" }
   const cached = buffer.locals.get(MARKDOWN_FILTER_CACHE) as DisplayFilterCache | undefined
   if (cached
     && cached.text === src
@@ -1120,6 +1205,8 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
     && cached.hideMarkup === hideMarkup
     && cached.hideUrls === hideUrls
     && cached.highlighting === highlighting
+    && cached.mathEnabled === mathEnabled
+    && cached.activeMath === activeMath.key
     && cached.ruleWidth === ruleWidth
     && cached.pixel === pixel
     && cached.images === markdownImagesKey(buffer)
@@ -1133,22 +1220,56 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   for (const [a, b] of ranges)
     for (let i = Math.max(0, a); i <= b && i < L; i++) foldHidden[i] = 1
 
+  const bufStart: number[] = new Array(L)
+  const lineLen: number[] = new Array(L)
+  for (let o = 0, i = 0; i < L; i++) { bufStart[i] = o; lineLen[i] = lines[i]!.length; o += lineLen[i]! + 1 }
+
+  const blockMath = new Map<number, DisplayMath>()
+  const inlineMathByLine = new Map<number, Array<{ start: number; tex: string; display: boolean }>>()
+  const mathHideOps: MarkupOp[] = []
+  if (pixel && hideMarkup && mathSpans.length) {
+    for (let idx = 0; idx < mathSpans.length; idx++) {
+      const span = mathSpans[idx]!
+      const active = activeMath.set.has(idx)
+      if (span.block) {
+        if (active) {
+          blockMath.set(span.endLine, { tex: span.tex, display: true, preview: true })
+        } else {
+          const sStart = bufStart[span.startLine]!
+          const sEnd = sStart + lineLen[span.startLine]!
+          if (sEnd > sStart) mathHideOps.push({ start: sStart, end: sEnd, display: "" })
+          for (let l = span.startLine + 1; l <= span.endLine && l < L; l++) skipHidden[l] = 1
+          blockMath.set(span.startLine, { tex: span.tex, display: true })
+        }
+      } else if (!active && span.startLine === span.endLine) {
+        mathHideOps.push({ start: span.start, end: span.end, display: "\uFFFC" })
+        let list = inlineMathByLine.get(span.startLine)
+        if (!list) inlineMathByLine.set(span.startLine, list = [])
+        list.push({ start: span.start, tex: span.tex, display: span.display })
+      }
+    }
+  }
+
   // (`parseFencedCodeBlocks` is no longer needed here: fence lines stay visible.)
-  const baseOps = hideMarkup ? collectMarkupHides(src, hideUrls, markdownIsGfmMode(buffer), ruleWidth, pixel, highlighting) : []
-  const markupOps = extraHides.length ? mergeMarkupOps([...baseOps, ...extraHides.flat()]) : baseOps
-  const sourceKinds = pixel ? markdownLineKinds(lines, fencedCodeBlocksFor(buffer)) : undefined
+  const baseOps = hideMarkup ? collectMarkupHides(src, hideUrls, markdownIsGfmMode(buffer), ruleWidth, pixel, highlighting, mathSpans) : []
+  const allOps = mathHideOps.length || extraHides.length
+    ? mergeMarkupOps([...baseOps, ...mathHideOps, ...extraHides.flat()])
+    : baseOps
+  const markupOps = allOps
+  const sourceKinds = pixel ? markdownLineKinds(lines, fencedCodeBlocksFor(buffer), mathSpans, activeMath.set, hideMarkup) : undefined
   const images = pixel && hideMarkup ? markdownInlineImages(buffer, lines, sourceKinds!) : undefined
   const lineKinds: Array<string | undefined> | undefined = pixel ? [] : undefined
   let lineImages: Array<InlineImage | undefined> | undefined
+  let lineMath: Array<DisplayMath | undefined> | undefined
+  let inlineMath: DisplayInlineMath[] | undefined
+  const bodyFg = pixel ? (getCustom<string>("markdown-body-foreground") || undefined) : undefined
+  const headerColors = pixel ? getCustom<string[]>("markdown-header-colors") : undefined
   // Emacs keeps the ``` fence lines visible under `markdown-hide-markup`; only
   // ATX `#`, list markers, `>` and `---` compose away. Verified in batch
   // markdown-mode: line 24 still reads "```python". Deleting the two delimiter
   // lines here also shifted every buffer line below a code block, so clicks and
   // the caret landed on the wrong row.
 
-  const bufStart: number[] = new Array(L)
-  const lineLen: number[] = new Array(L)
-  for (let o = 0, i = 0; i < L; i++) { bufStart[i] = o; lineLen[i] = lines[i]!.length; o += lineLen[i]! + 1 }
   const opsByLine: MarkupOp[][] = Array.from({ length: L }, () => [])
   if (markupOps.length) {
     let opIdx = 0
@@ -1200,8 +1321,28 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
       dispToBuf: rendered?.dispToBuf,
     }
     // A list item keeps its list kind (inset, guides); the image hangs under it.
-    lineKinds?.push(images?.has(i) && !sourceKinds![i] ? "image" : sourceKinds![i])
-    if (images?.has(i)) (lineImages ??= [])[lineKinds!.length - 1] = images.get(i)!
+    const kind = images?.has(i) && !sourceKinds![i] ? "image" : sourceKinds?.[i]
+    lineKinds?.push(kind)
+    const dispLineIdx = (lineKinds?.length ?? displayLines.length + 1) - 1
+    if (images?.has(i)) (lineImages ??= [])[dispLineIdx] = images.get(i)!
+    if (blockMath.has(i)) (lineMath ??= [])[dispLineIdx] = blockMath.get(i)!
+    const lineAtoms = inlineMathByLine.get(i)
+    if (lineAtoms?.length && rendered) {
+      const heading = kind ? /^heading-([1-6])$/.exec(kind) : null
+      const atomFg = heading && Array.isArray(headerColors) ? headerColors[Number(heading[1]) - 1] ?? bodyFg : bodyFg
+      for (const atom of lineAtoms) {
+        const localCol = atom.start - bufStart[i]!
+        const dispCol = rendered.bufToDisp[localCol]
+        if (dispCol != null && renderedText[dispCol] === "\uFFFC") {
+          ;(inlineMath ??= []).push({
+            offset: dispLen + dispCol,
+            tex: atom.tex,
+            display: atom.display,
+            ...(atomFg ? { fg: atomFg } : {}),
+          })
+        }
+      }
+    }
     displayLines.push(entry)
     lineDisplayMaps[i] = entry
     parts.push(renderedText)
@@ -1241,6 +1382,8 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   }
   const result: DisplayFilterResult = lineKinds ? { text, map, unmap, lineKinds } : { text, map, unmap }
   if (lineImages) result.lineImages = lineImages
+  if (lineMath) result.lineMath = lineMath
+  if (inlineMath?.length) result.inlineMath = inlineMath
   buffer.locals.set(MARKDOWN_FILTER_CACHE, {
     pixel,
     images: markdownImagesKey(buffer),
@@ -1249,6 +1392,8 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
     hideMarkup,
     hideUrls,
     highlighting,
+    mathEnabled,
+    activeMath: activeMath.key,
     ruleWidth,
     extraHides,
     result,
@@ -1566,14 +1711,18 @@ function markdownFontLock(buffer: BufferModel, range?: FontLockRange): TextSpan[
   }
 
   spans = overlayFrontMatterFaces(buffer, spans)
-  if (gfm) spans.push(...markdownDelimitedSpans(buffer.text, /~~(\S(?:.*?\S)?)~~/g, "markdown-strikethrough", range, bodyRegions))
+  const mathSpans = mathSpansFor(buffer)
+  const protectedRegions: Array<readonly [number, number]> = [...bodyRegions]
+  for (const m of mathSpans) protectedRegions.push([m.start, m.end])
+  if (gfm) spans.push(...markdownDelimitedSpans(buffer.text, /~~(\S(?:.*?\S)?)~~/g, "markdown-strikethrough", range, protectedRegions))
   if (markdownHighlightingSyntax()) {
-    spans.push(...markdownDelimitedSpans(buffer.text, MARKDOWN_HIGHLIGHT_RE, "markdown-highlighting-face", range, [...bodyRegions]))
+    spans.push(...markdownDelimitedSpans(buffer.text, MARKDOWN_HIGHLIGHT_RE, "markdown-highlighting-face", range, protectedRegions))
   }
-  spans = overlayMarkdownLinkFaces(buffer.text, spans, range, bodyRegions)
+  spans = overlayMarkdownLinkFaces(buffer.text, spans, range, protectedRegions)
   spans = overlayMarkdownHeaderFaces(buffer.text, spans, range)
+  if (mathSpans.length) spans = overlayMarkdownMathFaces(spans, mathSpans, range)
   if (markdownPixelDisplay(buffer)) {
-    spans.push(...markdownFixedPitchSpans(buffer, spans, blocks, range))
+    spans.push(...markdownFixedPitchSpans(buffer, spans, blocks, mathSpans, range))
     spans.push(...markdownImageLinkSpans(buffer, range))
   }
   // Delimiters win over the span they delimit: tree-sitter's emphasis span
@@ -1582,6 +1731,32 @@ function markdownFontLock(buffer: BufferModel, range?: FontLockRange): TextSpan[
   // `markdown-markup-face` only.
   spans.push(...spans.filter(span => String(span.face) === "markdown-markup").map(span => ({ ...span })))
   return spans
+}
+
+/**
+ * Fontify `$...$` and `$$...$$` math spans (`markdown-math-face` on the body,
+ * `markdown-markup` on the delimiters) and drop overlapping emphasis/strong
+ * spans so underscores/asterisks inside LaTeX (e.g. `$x_1 + x_2$`) stay literal.
+ */
+function overlayMarkdownMathFaces(spans: TextSpan[], mathSpans: readonly MathSpan[], range?: FontLockRange): TextSpan[] {
+  const visible = range
+    ? mathSpans.filter(m => m.end > range.start && m.start < range.end)
+    : mathSpans
+  if (!visible.length) return spans
+  const mathRegions: Array<[number, number]> = visible.map(m => [m.start, m.end])
+  const out = spans.filter(span => {
+    const face = String(span.face)
+    if (face.startsWith("markdown-header-face-")) return true
+    return !spanInsideRegions(span.start, span.end, mathRegions)
+  })
+  for (const m of visible) {
+    const bodyStart = m.start + m.delimLen
+    const bodyEnd = m.end - m.delimLen
+    out.push({ start: m.start, end: bodyStart, face: "markdown-markup" as FaceName })
+    if (bodyEnd > bodyStart) out.push({ start: bodyStart, end: bodyEnd, face: "markdown-math-face" as FaceName })
+    out.push({ start: bodyEnd, end: m.end, face: "markdown-markup" as FaceName })
+  }
+  return out
 }
 
 /**
@@ -1609,12 +1784,17 @@ function markdownImageLinkSpans(buffer: BufferModel, range?: FontLockRange): Tex
  * rows. Appended after every other span, so their family wins the merge in
  * `applyTheme` (every face inherits the proportional body family otherwise).
  */
-function markdownFixedPitchSpans(buffer: BufferModel, spans: readonly TextSpan[], blocks: readonly FencedCodeBlock[], range?: FontLockRange): TextSpan[] {
+function markdownFixedPitchSpans(buffer: BufferModel, spans: readonly TextSpan[], blocks: readonly FencedCodeBlock[], mathSpans: readonly MathSpan[], range?: FontLockRange): TextSpan[] {
   const out: TextSpan[] = []
   for (const block of blocks) {
     const start = buffer.lineBounds(block.openLine)[0]
     const end = buffer.lineBounds(block.closeLine)[1]
     out.push({ start, end, face: "markdown-code-face" as FaceName })
+  }
+  for (const m of mathSpans) {
+    if (!m.block) continue
+    if (range && (m.end <= range.start || m.start >= range.end)) continue
+    out.push({ start: m.start, end: m.end, face: "markdown-code-face" as FaceName })
   }
   for (const span of spans) {
     if (String(span.face) === "markdown-inline-code") out.push({ start: span.start, end: span.end, face: "markdown-code-face" as FaceName })
@@ -1939,6 +2119,7 @@ function bindMarkdownModeMap(keymap: Keymap): void {
   keymap.bind("C-c C-x C-l", "markdown-toggle-url-hiding")
   keymap.bind("C-c C-x C-i", "markdown-toggle-inline-images")
   keymap.bind("C-c C-x C-f", "markdown-toggle-fontify-code-blocks-natively")
+  keymap.bind("C-c C-x C-e", "markdown-toggle-math")
   // markdown-toc has no default binding upstream; "T" would collide with the
   // "t" insert-table binding since key lookup case-folds shifted letters.
 }
@@ -2189,6 +2370,14 @@ function installMarkdownCommands(editor: Editor, deps: MarkdownDeps): void {
     editor.message(`markdown-mode inline images ${next ? "enabled" : "disabled"}`)
     void editor.changed("markdown-toggle-inline-images")
   }, "Toggle inline image display (`markdown-display-inline-images`).")
+
+  editor.command("markdown-toggle-math", ({ editor, buffer, prefixArgument }) => {
+    const current = markdownMathEnabled(buffer)
+    const next = prefixArgument == null ? !current : prefixArgument > 0
+    buffer.locals.set(MARKDOWN_ENABLE_MATH, next)
+    editor.message(`markdown-mode math ${next ? "enabled" : "disabled"}`)
+    void editor.changed("markdown-toggle-math")
+  }, "Toggle LaTeX math fontification and inline rendering (`markdown-enable-math`).")
 
   editor.command("markdown-live-preview-mode", async ({ editor, buffer, prefixArgument }) => {
     const current = buffer.locals.get(LIVE_PREVIEW_LOCAL) === true
@@ -2813,6 +3002,7 @@ export function install(editor: Editor, depsOrCtx: MarkdownDeps | PluginContext 
   defface("markdown-strikethrough", { strikeThrough: true }, "GFM strikethrough text face.")
   defface("markdown-highlighting-face", { bg: "#5a4f00", fg: "#fff6bf" }, "Markdown ==highlighted== text face.")
   defface("markdown-inline-code", { inherit: ["string"] }, "Markdown inline `code` span.")
+  defface("markdown-math-face", { inherit: ["string"] }, "Markdown LaTeX math face.")
   defface("markdown-blockquote", { inherit: ["comment"], italic: true }, "Markdown blockquote body.")
   const keymap = new Keymap("markdown-map")
   bindMarkdownModeMap(keymap)

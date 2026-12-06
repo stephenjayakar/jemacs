@@ -15,8 +15,9 @@ import {
 } from "./viewport"
 import { displayFilterForBuffer, displayTextForBuffer, paneWrapLayout } from "./display-wrap"
 import { computeLineVisualRows, computeWrappedLineRows, hasNonUnitVisualRows, visibleLineCountForBudget } from "./visual-line-height"
-import { chunkWidths, pixelRowCounts, pixelRowRanges, pixelWrapFor, rowXOffsets, type PixelWrapLayout } from "./pixel-wrap"
+import { chunkWidths, pixelRowCounts, pixelRowRanges, pixelWrapFor, rowXOffsets, type DisplayInlineMath, type PixelWrapLayout } from "./pixel-wrap"
 import { applyTheme } from "./theme"
+import { attachInlineMath } from "./themed-text"
 
 defcustom("next-screen-context-lines", "integer", 2,
   "Lines of overlap left when scrolling by a screenful (C-v / M-v).", "windows")
@@ -216,8 +217,9 @@ function visualRowsForBuffer(editor: Editor, buffer: BufferModel): number[] | un
   const pixel = pixelLayoutForBuffer(editor, buffer)
   // Row costs must use the same wrap as the frame the user sees, or C-v lands
   // point on a line the next redisplay scrolls away from.
+  const filter = displayFilterForBuffer(buffer)
   const pixelCosts = pixel
-    ? pixelRowCounts(pixel.layout, displayLines, pixel.displaySpans(spans), startLine, Math.min(displayLines.length - 1, endLine), displayFilterForBuffer(buffer)?.lineKinds, displayFilterForBuffer(buffer)?.lineImages)
+    ? pixelRowCounts(pixel.layout, displayLines, pixel.displaySpans(spans), startLine, Math.min(displayLines.length - 1, endLine), filter?.lineKinds, filter?.lineImages, filter?.lineMath, filter?.inlineMath)
     : undefined
   return computeLineVisualRows(buffer.text, spans, editor.theme, buffer, textScaleFactor(buffer), {
     wrapCols: wrapLayout.wrapCols,
@@ -292,8 +294,13 @@ export function pixelVisualLineMove(editor: Editor, buffer: BufferModel, delta: 
     const lineSpans = pixel.displaySpans([...spans])
       .filter(span => span.end > start && span.start < end)
       .map(span => ({ ...span, start: Math.max(0, span.start - start), end: Math.min(lines[i]!.length, span.end - start) }))
-    const rows = pixelRowRanges(pixel.layout, lines[i]!, lineSpans, view.lineKinds?.[i])
-    const widths = chunkWidths(applyTheme(lines[i]!, lineSpans, pixel.layout.theme, { buffer }).chunks, pixel.layout)
+    const lineInlineMath = view.inlineMath
+      ?.filter(m => m.offset >= start && m.offset < end)
+      .map(m => ({ offset: m.offset - start, tex: m.tex, display: m.display }))
+    const rows = pixelRowRanges(pixel.layout, lines[i]!, lineSpans, view.lineKinds?.[i], lineInlineMath)
+    const themed = applyTheme(lines[i]!, lineSpans, pixel.layout.theme, { buffer })
+    const chunks = lineInlineMath?.length ? attachInlineMath(themed, lineInlineMath).chunks : themed.chunks
+    const widths = chunkWidths(chunks, pixel.layout)
     g = { rows, xs: rowXOffsets(widths, rows) }
     geometry.set(i, g)
     return g
@@ -392,10 +399,11 @@ function maxStartLine(_bodyBudget: number, lineCount: number, _visualRows?: read
   return Math.max(0, lineCount - 1)
 }
 
-function displayView(buffer: BufferModel): { text: string; map: (n: number) => number; unmap: (n: number) => number; lineKinds?: ReadonlyArray<string | undefined> } {
+function displayView(buffer: BufferModel): { text: string; map: (n: number) => number; unmap: (n: number) => number; lineKinds?: ReadonlyArray<string | undefined>; inlineMath?: ReadonlyArray<DisplayInlineMath> } {
   const filter = displayFilterForBuffer(buffer)
   return {
     lineKinds: filter?.lineKinds,
+    inlineMath: filter?.inlineMath,
     text: filter?.text ?? buffer.text,
     map: filter?.map ?? ((n: number) => Math.max(0, Math.min(n, buffer.text.length))),
     unmap: filter?.unmap ?? ((n: number) => Math.max(0, Math.min(n, buffer.text.length))),

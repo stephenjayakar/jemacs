@@ -11,7 +11,8 @@ import {
 } from "../ui/line-numbers"
 import { textWithCursor } from "../ui/text-display"
 import { applyTheme, type Theme } from "./theme"
-import { unitalicizeCharAt, type ThemedText } from "./themed-text"
+import { attachInlineMath, unitalicizeCharAt, type ThemedText } from "./themed-text"
+import type { DisplayInlineMath } from "./pixel-wrap"
 import { visibleTextRegion, visibleTextRegionFromStart } from "./viewport"
 
 export function visibleStyledText(
@@ -50,6 +51,8 @@ export function visibleStyledTextFromStart(
     showCursor?: boolean
     /** "insert" keeps the character under point (host draws its own caret). */
     cursorMode?: "overwrite" | "insert"
+    /** Inline math atoms in `text`, each at its single `\uFFFC` placeholder offset. */
+    inlineMath?: ReadonlyArray<DisplayInlineMath>
   },
 ): ThemedText {
   const budget = options.maxLines ?? 24
@@ -71,6 +74,7 @@ function styledRegion(
     gutterDecorations?: GutterDecoration[]
     showCursor?: boolean
     cursorMode?: "overwrite" | "insert"
+    inlineMath?: ReadonlyArray<DisplayInlineMath>
   },
 ): ThemedText {
   const visibleEnd = region.visibleStart + region.visible.length
@@ -98,11 +102,21 @@ function styledRegion(
       shiftedSpans = visibleSpans.map(s => ({ ...s, start: shift(s.start), end: shift(s.end) }))
     }
   }
+  const visibleMath = options.inlineMath?.length
+    ? options.inlineMath
+      .filter(m => m.offset >= region.visibleStart && m.offset < visibleEnd)
+      .map(m => {
+        const rel = m.offset - region.visibleStart
+        const shifted = cursorOffset >= 0 && visible.length > region.visible.length && rel >= cursorOffset ? rel + 1 : rel
+        return { offset: shifted, tex: m.tex, display: m.display, ...(m.fg ? { fg: m.fg } : {}) }
+      })
+    : undefined
   if (!options.showLineNumbers) {
-    return unitalicizeCharAt(
+    const themed = unitalicizeCharAt(
       applyTheme(visible, shiftedSpans, options.theme, { buffer: options.buffer }),
       cursorOffset,
     )
+    return visibleMath?.length ? attachInlineMath(themed, visibleMath) : themed
   }
 
   const firstLine = firstVisibleLineNumber(region.visibleStart, text)
@@ -130,8 +144,14 @@ function styledRegion(
     ...adjustSpansForLineNumbers(contentSpans, visible, format.prefixLen),
     ...regionSpans,
   ]
-  return unitalicizeCharAt(
+  const themed = unitalicizeCharAt(
     applyTheme(format.text, displaySpans, options.theme, { buffer: options.buffer }),
     cursorOffset < 0 ? -1 : mapVisibleOffset(cursorOffset, visible, format.prefixLen),
   )
+  if (!visibleMath?.length) return themed
+  const mappedMath = visibleMath.map(m => ({
+    ...m,
+    offset: mapVisibleOffset(m.offset, visible, format.prefixLen),
+  }))
+  return attachInlineMath(themed, mappedMath)
 }

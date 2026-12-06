@@ -3,10 +3,44 @@ import type { SerializedChildFrame, SerializedDisplayModel, SerializedPane, Seri
 import type { TerminalCell, TerminalSurfaceModel } from "./terminal-surface"
 import type { CanvasSurfaceModel, WebNodeModel } from "../kernel/extension-points"
 
-import { cssFontWeight } from "./font-metrics"
+import katex from "katex"
+import { cssFontWeight, mathMetricKey } from "./font-metrics"
 import { rowExtendFills } from "./themed-text"
 import type { RowDecorationModel } from "./protocol"
 export type SerializedChunk = SerializedThemedText["chunks"][number]
+
+const MATH_HTML_CACHE_LIMIT = 512
+const mathHtmlCache = new Map<string, string>()
+
+function escapeMathFallback(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+/** Render LaTeX to KaTeX HTML (cached). Invalid TeX renders inline in red rather than throwing. */
+export function renderMathHtml(tex: string, displayMode: boolean): string {
+  const key = `${displayMode ? "D" : "I"}:${tex}`
+  const cached = mathHtmlCache.get(key)
+  if (cached !== undefined) return cached
+  let html: string
+  try {
+    html = katex.renderToString(tex, {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+      trust: false,
+      output: "html",
+      errorColor: "#fb4934",
+    })
+  } catch {
+    html = escapeMathFallback(tex)
+  }
+  if (mathHtmlCache.size >= MATH_HTML_CACHE_LIMIT) {
+    const oldest = mathHtmlCache.keys().next().value
+    if (oldest !== undefined) mathHtmlCache.delete(oldest)
+  }
+  mathHtmlCache.set(key, html)
+  return html
+}
 
 export const DOM_FRAME_ROW_PX = 18
 export const DOM_FRAME_COL_PX = 9
@@ -32,6 +66,26 @@ export function renderChunk(
   options: { textScale?: number; defaultFontPx?: number; defaultFamily?: string; defaultBg?: string } = {},
 ): void {
   const span = document.createElement("span")
+  const textScale = options.textScale ?? 1
+  const defaultPx = options.defaultFontPx ?? DOM_FRAME_BODY_FONT_PX
+  const fontPx = effectiveFontSizePx(chunk, textScale, defaultPx)
+  if (chunk.math) {
+    span.className = chunk.math.display ? "jemacs-math jemacs-math-display" : "jemacs-math"
+    span.innerHTML = renderMathHtml(chunk.math.tex, chunk.math.display)
+    const key = mathMetricKey(chunk.math.tex, chunk.math.display, fontPx ?? defaultPx * textScale)
+    if (span.dataset) span.dataset.mathKey = key
+    else span.setAttribute?.("data-math-key", key)
+    // Do not inherit `markdown-markup` (dim comment color) from the closing `$`
+    // delimiter that mapped onto this `\uFFFC` placeholder; use explicit math fg
+    // or fall back to the pane's body foreground.
+    if (chunk.math.fg) span.style.color = chunk.math.fg
+    if (chunk.bg && chunk.bg !== options.defaultBg) span.style.backgroundColor = chunk.bg
+    if (fontPx != null && (chunk.height != null || chunk.heightScale != null || textScale !== 1)) {
+      span.style.fontSize = `${fontPx}px`
+    }
+    parent.appendChild(span)
+    return
+  }
   span.textContent = chunk.text
   if (chunk.fg) span.style.color = chunk.fg
   // The pane already paints the default background. Painting it again per
@@ -44,9 +98,6 @@ export function renderChunk(
   // Only override when this chunk's family is an actual remap; otherwise let
   // the body{} font-family cascade.
   if (chunk.family && chunk.family !== options.defaultFamily) span.style.fontFamily = chunk.family
-  const textScale = options.textScale ?? 1
-  const defaultPx = options.defaultFontPx ?? DOM_FRAME_BODY_FONT_PX
-  const fontPx = effectiveFontSizePx(chunk, textScale, defaultPx)
   if (fontPx != null && (chunk.height != null || chunk.heightScale != null || textScale !== 1)) {
     span.style.fontSize = `${fontPx}px`
   }
@@ -104,6 +155,7 @@ function rowSignature(
       + `\u0001${chunk.family ?? ""}\u0001${chunk.height ?? ""}\u0001${chunk.heightScale ?? ""}`
       + `\u0001${chunk.weight ?? ""}\u0001${chunk.strikeThrough ?? ""}\u0001${chunk.overline ?? ""}`
       + `\u0001${chunk.underlineStyle ?? ""}\u0001${chunk.underlineColor ?? ""}\u0001${chunk.box ? `${chunk.box.width}${chunk.box.color ?? ""}` : ""}`
+      + `\u0001${chunk.math ? `${chunk.math.display ? "D" : "I"}:${chunk.math.tex}` : ""}`
   }
   return out
 }
@@ -223,6 +275,7 @@ export function renderBodyRows(
     row.style.position = note ? "relative" : ""
     row.style.minHeight = minHeight ? `${minHeight}px` : ""
     if (decoration?.image) appendInlineImage(row, decoration.image)
+    if (decoration?.math) appendInlineMathBlock(row, decoration.math, options)
     rowSignatures.set(row, signature)
     rows.push(row)
   }
@@ -246,7 +299,7 @@ export function renderBodyRows(
 }
 
 function decorationSignature(d: RowDecorationModel | null): string {
-  return d ? `\u0002${d.kind}${d.first ? "f" : ""}${d.last ? "l" : ""}|${d.insetPx ?? ""}|${d.insetRightPx ?? ""}|${d.padTopPx ?? ""}|${d.image ? `${d.image.src}@${d.image.widthPx}x${d.image.heightPx}` : ""}|${d.guides ? `${d.guides.startPx},${d.guides.stepPx},${d.guides.count}` : ""}` : ""
+  return d ? `\u0002${d.kind}${d.first ? "f" : ""}${d.last ? "l" : ""}|${d.insetPx ?? ""}|${d.insetRightPx ?? ""}|${d.padTopPx ?? ""}|${d.image ? `${d.image.src}@${d.image.widthPx}x${d.image.heightPx}` : ""}|${d.math ? `${d.math.display ? "D" : "I"}${d.math.preview ? "P" : ""}:${d.math.fontPx ?? ""}:${d.math.fg ?? ""}:${d.math.tex}` : ""}|${d.guides ? `${d.guides.startPx},${d.guides.stepPx},${d.guides.count}` : ""}` : ""
 }
 
 /**
@@ -304,6 +357,27 @@ function appendInlineImage(row: HTMLElement, image: NonNullable<RowDecorationMod
   row.appendChild(img)
 }
 
+/**
+ * Display math block rendered via KaTeX inside (or as a live preview under) a row.
+ * Skipped by row text-offset walkers so caret and click mapping on source text stay exact.
+ */
+function appendInlineMathBlock(
+  row: HTMLElement,
+  math: NonNullable<RowDecorationModel["math"]>,
+  options: { textScale?: number; defaultFontPx?: number },
+): void {
+  const div = document.createElement("div")
+  div.className = math.preview ? "inline-math-block preview" : "inline-math-block"
+  const fontPx = math.fontPx ?? (options.defaultFontPx ?? DOM_FRAME_BODY_FONT_PX) * (options.textScale ?? 1)
+  div.style.fontSize = `${fontPx}px`
+  if (math.fg) div.style.color = math.fg
+  div.innerHTML = renderMathHtml(math.tex, math.display)
+  const key = mathMetricKey(math.tex, math.display, fontPx)
+  if (div.dataset) div.dataset.mathKey = key
+  else div.setAttribute?.("data-math-key", key)
+  row.appendChild(div)
+}
+
 /** rAF handles scheduled by `renderCaret`, cancelled on the next
  *  `presentDomFrame` so the callback never runs against a detached body. */
 const pendingCaretRafs = new Set<number>()
@@ -329,10 +403,78 @@ export type CaretShape = "bar" | "box"
 
 const isHighSurrogateCode = (c: number) => c >= 0xd800 && c <= 0xdbff
 
-/** Client rect of the single character at `colOffset`, used to size a box
- *  cursor to the glyph it covers (a variable-pitch `i` and `W` differ). */
+function hasClass(el: HTMLElement, cls: string): boolean {
+  const cl = el.classList as DOMTokenList | Set<string> | undefined
+  if (!cl) return false
+  if ("contains" in cl && typeof cl.contains === "function") return cl.contains(cls)
+  if ("has" in cl && typeof cl.has === "function") return cl.has(cls)
+  return false
+}
+
+const isSkippedRowChild = (el: HTMLElement): boolean =>
+  hasClass(el, "margin-note")
+  || hasClass(el, "inline-image")
+  || hasClass(el, "inline-math-block")
+
+const isAtomicMathChild = (el: HTMLElement): boolean =>
+  hasClass(el, "jemacs-math")
+
+/** Direct children of a `.body-row` that participate in character offsets. */
+function rowTextChildren(row: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = []
+  for (const child of Array.from(row.children) as HTMLElement[]) {
+    if (!isSkippedRowChild(child)) out.push(child)
+  }
+  return out
+}
+
+/** Logical character count of `row`: `.jemacs-math` atoms count as 1, decorations as 0. */
+function rowLogicalLength(row: HTMLElement): number {
+  const children = rowTextChildren(row)
+  if (!children.length) {
+    // Support tests/stubs whose rows hold a bare text node directly.
+    return row.children.length ? 0 : (row.textContent ?? "").length
+  }
+  let total = 0
+  for (const child of children) {
+    total += isAtomicMathChild(child) ? 1 : (child.textContent ?? "").length
+  }
+  return total
+}
+
+/** Client rect of the single character (or atomic math widget) at `colOffset`,
+ *  used to size a box cursor to the glyph it covers. */
 function charRectAtOffset(row: HTMLElement, colOffset: number): DOMRect | null {
   if (typeof document.createRange !== "function") return null
+  const children = rowTextChildren(row)
+  if (children.length) {
+    let remaining = colOffset
+    for (const child of children) {
+      if (isAtomicMathChild(child)) {
+        if (remaining === 0) {
+          const rect = child.getBoundingClientRect()
+          return rect.width ? rect : null
+        }
+        remaining -= 1
+        continue
+      }
+      const walker = document.createTreeWalker(child, 4 /* NodeFilter.SHOW_TEXT */)
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const text = n as Text
+        const len = text.data.length
+        if (remaining < len) {
+          const span = isHighSurrogateCode(text.data.charCodeAt(remaining)) ? 2 : 1
+          const range = document.createRange()
+          range.setStart(text, remaining)
+          range.setEnd(text, Math.min(len, remaining + span))
+          const rect = range.getBoundingClientRect()
+          return rect.width ? rect : null
+        }
+        remaining -= len
+      }
+    }
+    return null
+  }
   let remaining = colOffset
   const walker = document.createTreeWalker(row, 4 /* NodeFilter.SHOW_TEXT */)
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -385,11 +527,11 @@ function inlineFontPx(el: HTMLElement | null): number | null {
 /** The element whose font applies at `colOffset` (the span containing that
  *  character, or the one just before it at a row/segment end). */
 function elementAtCharOffset(rowEl: HTMLElement, colOffset: number): HTMLElement | null {
-  const children = Array.from(rowEl.children) as HTMLElement[]
+  const children = rowTextChildren(rowEl)
   if (!children.length) return null
   let remaining = colOffset
   for (const child of children) {
-    const len = (child.textContent ?? "").length
+    const len = isAtomicMathChild(child) ? 1 : (child.textContent ?? "").length
     if (remaining < len) return child
     remaining -= len
   }
@@ -435,9 +577,8 @@ export function renderCaret(
     // Skip decoration padding (space above a heading): the line box starts
     // below it, and a box cursor anchors to the line box.
     const rowTop = rowRect.top + (Number.parseFloat(rowEl.style?.paddingTop ?? "") || 0)
-    const range = rangeAtCharOffset(rowEl, cursor.colOffset)
-    if (range) {
-      const r = range.getBoundingClientRect()
+    const r = caretRectAtCharOffset(rowEl, cursor.colOffset)
+    if (r) {
       // Collapsed ranges at column 0 / inside empty rows report a 0×0 rect at
       // (0,0); fall back to the row's left edge in that case.
       if (r.width || r.height || r.left || r.top) {
@@ -525,6 +666,57 @@ export function renderCaret(
   }
 }
 
+/** Caret anchor rect at `colOffset`, treating `.jemacs-math` atoms as length 1
+ *  and skipping decorations (`.margin-note`, `.inline-image`, `.inline-math-block`). */
+function caretRectAtCharOffset(row: HTMLElement, colOffset: number): { left: number; top: number; width: number; height: number } | null {
+  const children = rowTextChildren(row)
+  if (children.length) {
+    let remaining = colOffset
+    let lastText: Text | null = null
+    let lastAtomic: HTMLElement | null = null
+    for (let idx = 0; idx < children.length; idx++) {
+      const child = children[idx]!
+      if (isAtomicMathChild(child)) {
+        lastAtomic = child
+        lastText = null
+        if (remaining === 0) {
+          const rect = child.getBoundingClientRect()
+          return { left: rect.left, top: rect.top, width: 0, height: rect.height }
+        }
+        remaining -= 1
+        continue
+      }
+      if (typeof document.createRange !== "function") return null
+      const walker = document.createTreeWalker(child, 4 /* NodeFilter.SHOW_TEXT */)
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const text = n as Text
+        lastText = text
+        lastAtomic = null
+        const len = text.data.length
+        if (remaining < len || (remaining === len && idx === children.length - 1)) {
+          const range = document.createRange()
+          range.setStart(text, remaining)
+          range.setEnd(text, remaining)
+          return range.getBoundingClientRect()
+        }
+        remaining -= len
+      }
+    }
+    if (lastAtomic) {
+      const rect = lastAtomic.getBoundingClientRect()
+      return { left: rect.right, top: rect.top, width: 0, height: rect.height }
+    }
+    if (lastText && typeof document.createRange === "function") {
+      const range = document.createRange()
+      range.setStart(lastText, lastText.data.length)
+      range.setEnd(lastText, lastText.data.length)
+      return range.getBoundingClientRect()
+    }
+    return null
+  }
+  return rangeAtCharOffset(row, colOffset)?.getBoundingClientRect() ?? null
+}
+
 function rangeAtCharOffset(row: HTMLElement, colOffset: number): Range | null {
   if (typeof document.createRange !== "function") return null
   let remaining = colOffset
@@ -577,15 +769,15 @@ function hitTestBody(
   return { row, col: charOffsetAtX(rows[row]!, clientX, rect.left, colPx) }
 }
 
-/** Inverse of `rangeAtCharOffset`: binary-search the character offset whose
+/** Inverse of `caretRectAtCharOffset`: binary-search the character offset whose
  *  collapsed-range left edge is closest to (and ≤) `clientX`. */
 function charOffsetAtX(rowEl: HTMLElement, clientX: number, rowLeft: number, colPx: number): number {
-  const len = (rowEl.textContent ?? "").length
+  const len = rowLogicalLength(rowEl)
   if (len === 0 || typeof document.createRange !== "function") {
-    return Math.max(0, Math.floor((clientX - rowLeft) / colPx))
+    return len === 0 ? 0 : Math.max(0, Math.floor((clientX - rowLeft) / colPx))
   }
   const xAt = (off: number): number => {
-    const r = rangeAtCharOffset(rowEl, off)?.getBoundingClientRect()
+    const r = caretRectAtCharOffset(rowEl, off)
     return r && (r.width || r.height || r.left || r.top) ? r.left : rowLeft
   }
   let lo = 0, hi = len

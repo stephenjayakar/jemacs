@@ -17,7 +17,7 @@ import type { FaceName, TextSpan } from "../modes/mode"
 import { resolveFace } from "../runtime/faces"
 import { getCustom } from "../runtime/custom"
 import { applyTheme, type Theme } from "./theme"
-import { styleToChunk, type ThemedChunk } from "./themed-text"
+import { attachInlineMath, styleToChunk, type ThemedChunk } from "./themed-text"
 import { domFontDefaults, fontSpecFor, type FontDefaults, type FontMetricsTable, type FontStyleFields } from "./font-metrics"
 
 /** Must match `DOM_FRAME_COL_PX`: the host derives `cols` from its pixel width. */
@@ -61,6 +61,23 @@ const BASE_LINE_HEIGHT = 1.35
  */
 /** An image a display line draws under its text; `width`/`height` are the file's px. */
 export type DisplayImage = { src: string; width: number; height: number }
+
+/** A display-math block rendered in place of (or as a live preview under) a display line. */
+export type DisplayMath = { tex: string; display: boolean; preview?: boolean }
+
+/** An inline math atom at a single `\uFFFC` placeholder offset in display text. */
+export type DisplayInlineMath = { offset: number; tex: string; display: boolean; fg?: string }
+
+/** Vertical padding around a rendered display-math block (matches renderer.css). */
+const MATH_BLOCK_PAD_PX = 16
+const MATH_PREVIEW_EXTRA_PX = 26
+
+/** Px height of a rendered display-math block (or live preview card). */
+export function mathBlockPx(layout: Pick<PixelWrapLayout, "theme" | "buffer" | "defaults" | "metrics">, math: DisplayMath): number {
+  const bodyPx = fontSpecFor(styleToChunk(resolveFace("default", layout.theme, layout.buffer)), layout.defaults).px
+  const measured = layout.metrics.mathSize(math.tex, math.display, bodyPx).height
+  return Math.round(measured + (math.preview ? MATH_PREVIEW_EXTRA_PX : MATH_BLOCK_PAD_PX))
+}
 
 /** Tallest an inline image draws, and the gap around it: a screenshot should
  *  read as a figure in the text, not take over the window. */
@@ -108,7 +125,7 @@ const LIST_BULLET = "\u2981"
 export function rowDecoration(layout: Pick<PixelWrapLayout, "theme" | "buffer" | "defaults" | "metrics">, kind: string | undefined): RowDecoration {
   if (!kind) return NO_DECORATION
   if (kind === "quote") return { insetPx: QUOTE_INSET_PX, insetRightPx: 0, padTopPx: 0 }
-  if (kind === "code" || kind === "code-fence-open" || kind === "code-fence-close") {
+  if (kind === "code" || kind === "code-fence-open" || kind === "code-fence-close" || kind === "math-source") {
     return { insetPx: CODE_INSET_PX, insetRightPx: CODE_INSET_PX, padTopPx: 0 }
   }
   const heading = /^heading-([1-6])$/.exec(kind)
@@ -196,12 +213,17 @@ function lineSpacing(locals: ReadonlyMap<string, unknown>): number {
 
 /** Advance of every UTF-16 unit of a styled run; a surrogate's low half is 0. */
 export function chunkWidths(
-  chunks: ReadonlyArray<ThemedChunk | { text: string } & FontStyleFields>,
+  chunks: ReadonlyArray<ThemedChunk | { text: string; math?: { tex: string; display: boolean } } & FontStyleFields>,
   layout: Pick<PixelWrapLayout, "defaults" | "metrics">,
 ): number[] {
   const out: number[] = []
   for (const chunk of chunks) {
     const spec = fontSpecFor(chunk, layout.defaults)
+    if (chunk.math) {
+      const w = layout.metrics.mathSize(chunk.math.tex, chunk.math.display, spec.px).width
+      for (let i = 0; i < chunk.text.length; i++) out.push(i === 0 ? w : 0)
+      continue
+    }
     for (const ch of chunk.text) {
       out.push(layout.metrics.advance(ch, spec))
       if (ch.length === 2) out.push(0)
@@ -311,8 +333,10 @@ export function pixelRowRanges(
   line: string,
   lineSpans: TextSpan[],
   kind?: string,
+  lineInlineMath?: ReadonlyArray<DisplayInlineMath>,
 ): Array<[number, number]> {
-  const chunks = applyTheme(line, lineSpans, layout.theme, { buffer: layout.buffer }).chunks
+  const themed = applyTheme(line, lineSpans, layout.theme, { buffer: layout.buffer })
+  const chunks = lineInlineMath?.length ? attachInlineMath(themed, lineInlineMath).chunks : themed.chunks
   const widths = chunkWidths(chunks, layout)
   const spacePx = padSpaceWidth(layout)
   const pad = layout.adaptiveWrap ? prefixPadSpaces(widths, 0, adaptivePrefixLen(line), spacePx) : 0
@@ -338,12 +362,15 @@ export function pixelRowCounts(
   toLine: number,
   kinds?: ReadonlyArray<string | undefined>,
   images?: ReadonlyArray<DisplayImage | undefined>,
+  lineMath?: ReadonlyArray<DisplayMath | undefined>,
+  inlineMath?: ReadonlyArray<DisplayInlineMath>,
 ): PixelLineCosts {
   const starts: number[] = new Array(lines.length)
   for (let i = 0, o = 0; i < lines.length; i++) { starts[i] = o; o += lines[i]!.length + 1 }
   const lo = Math.max(0, fromLine)
   const hi = Math.min(lines.length - 1, toLine)
   const buckets = new Map<number, TextSpan[]>()
+  const mathBuckets = new Map<number, DisplayInlineMath[]>()
   if (hi >= lo) {
     const rangeStart = starts[lo]!
     const rangeEnd = starts[hi]! + lines[hi]!.length
@@ -359,14 +386,42 @@ export function pixelRowCounts(
         bucket.push({ ...span, start: Math.max(0, span.start - s), end: Math.min(lines[line]!.length, span.end - s) })
       }
     }
+    if (inlineMath?.length) {
+      for (const m of inlineMath) {
+        if (m.offset < rangeStart || m.offset >= rangeEnd) continue
+        const line = lineIndexAt(starts, m.offset)
+        if (line < lo || line > hi) continue
+        const s = starts[line]!
+        if (m.offset >= s + lines[line]!.length) continue
+        let bucket = mathBuckets.get(line)
+        if (!bucket) mathBuckets.set(line, bucket = [])
+        bucket.push({ offset: m.offset - s, tex: m.tex, display: m.display })
+      }
+    }
   }
+  const bodyPx = fontSpecFor(styleToChunk(resolveFace("default", layout.theme, layout.buffer)), layout.defaults).px
+  const baseLinePx = bodyPx * layout.lineHeight
   const rowCounts = new Map<number, number>()
   const extraPx = new Map<number, number>()
   for (let i = lo; i <= hi; i++) {
     const kind = kinds?.[i]
-    rowCounts.set(i, pixelRowRanges(layout, lines[i]!, buckets.get(i) ?? [], kind).length)
+    const lineAtoms = mathBuckets.get(i)
+    rowCounts.set(i, pixelRowRanges(layout, lines[i]!, buckets.get(i) ?? [], kind, lineAtoms).length)
     const image = images?.[i]
-    const pad = rowDecoration(layout, kind).padTopPx + (image ? imageBlockPx(layout, image) : 0)
+    const math = lineMath?.[i]
+    let pad = rowDecoration(layout, kind).padTopPx + (image ? imageBlockPx(layout, image) : 0)
+    if (math) {
+      const h = mathBlockPx(layout, math)
+      pad += math.preview ? h : Math.max(0, h - baseLinePx)
+    }
+    if (lineAtoms?.length) {
+      let maxInlineExtra = 0
+      for (const atom of lineAtoms) {
+        const h = layout.metrics.mathSize(atom.tex, atom.display, bodyPx).height
+        if (h > baseLinePx) maxInlineExtra = Math.max(maxInlineExtra, h - baseLinePx)
+      }
+      pad += maxInlineExtra
+    }
     if (pad) extraPx.set(i, pad)
   }
   return { rowCounts, extraPx }

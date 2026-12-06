@@ -32,10 +32,13 @@ export type ThemedChunk = {
   /** Clickable margin cell: the note id and action reported on click. */
   marginNote?: string
   marginAction?: string
+  /** Inline LaTeX rendered in place of this single-char (`\uFFFC`) chunk on DOM hosts. */
+  math?: { tex: string; display: boolean; fg?: string }
 }
 
 /** Every style field of a chunk, in one place, so merge and cache code cannot miss one. */
 export function sameChunkStyle(a: Omit<ThemedChunk, "text">, b: Omit<ThemedChunk, "text">): boolean {
+  if (a.math || b.math) return false
   return a.fg === b.fg && a.bg === b.bg && a.bold === b.bold && a.italic === b.italic
     && a.underline === b.underline && a.family === b.family && a.height === b.height
     && a.heightScale === b.heightScale && a.weight === b.weight
@@ -52,7 +55,48 @@ export type ThemedText = {
 }
 
 export function chunkHasStyle(chunk: ThemedChunk): boolean {
-  return faceStyleHasVisual({ ...chunk, box: undefined }) || chunk.box != null
+  return faceStyleHasVisual({ ...chunk, box: undefined }) || chunk.box != null || chunk.math != null
+}
+
+/**
+ * Split single-character placeholder offsets in `model` into standalone chunks
+ * carrying `math` metadata so DOM hosts render them with KaTeX while layout and
+ * offset maps still count each atom as one character.
+ */
+export function attachInlineMath(
+  model: ThemedText,
+  atoms: ReadonlyArray<{ offset: number; tex: string; display: boolean; fg?: string }>,
+): ThemedText {
+  if (!atoms.length) return model
+  const sorted = [...atoms].sort((a, b) => a.offset - b.offset)
+  const chunks: ThemedChunk[] = []
+  let pos = 0
+  let atomIdx = 0
+  for (const chunk of model.chunks) {
+    const end = pos + chunk.text.length
+    if (atomIdx >= sorted.length || sorted[atomIdx]!.offset >= end) {
+      chunks.push(chunk)
+      pos = end
+      continue
+    }
+    let cursor = 0
+    while (atomIdx < sorted.length && sorted[atomIdx]!.offset < end) {
+      const atom = sorted[atomIdx]!
+      atomIdx++
+      if (atom.offset < pos) continue
+      const local = atom.offset - pos
+      if (local > cursor) chunks.push({ ...chunk, text: chunk.text.slice(cursor, local) })
+      chunks.push({
+        ...chunk,
+        text: chunk.text.slice(local, local + 1),
+        math: { tex: atom.tex, display: atom.display, ...(atom.fg ? { fg: atom.fg } : {}) },
+      })
+      cursor = local + 1
+    }
+    if (cursor < chunk.text.length) chunks.push({ ...chunk, text: chunk.text.slice(cursor) })
+    pos = end
+  }
+  return { chunks }
 }
 
 export function plainThemedText(text: string, style?: FaceStyle): ThemedText {

@@ -20,6 +20,7 @@ const electronPtyNodePlugin: BunPlugin = {
 /** Native / path-sensitive deps must not be bundled into Electron main (font-lock breaks silently). */
 const ELECTRON_MAIN_EXTERNALS = [
   "electron",
+  "katex",
   "@opentui/core",
   "@opentui/core/testing",
   "tree-sitter",
@@ -71,6 +72,8 @@ if (!preview.success) throw new Error(preview.logs.join("\n"))
 await cp(path.join(root, "src/electron/renderer.html"), path.join(out, "renderer.html"))
 await cp(path.join(root, "src/electron/renderer.css"), path.join(out, "renderer.css"))
 await cp(path.join(root, "node_modules/@xterm/xterm/css/xterm.css"), path.join(out, "xterm.css"))
+await cp(path.join(root, "node_modules/katex/dist/katex.min.css"), path.join(out, "katex.min.css"))
+await cp(path.join(root, "node_modules/katex/dist/fonts"), path.join(out, "fonts"), { recursive: true })
 await cp(path.join(root, "src/electron/gui-preview.html"), path.join(out, "gui-preview.html"))
 await cp(path.join(root, "src/electron/bootstrap.mjs"), path.join(out, "bootstrap.mjs"))
 await cp(path.join(root, "src/electron/ts-loader-hook.mjs"), path.join(out, "ts-loader-hook.mjs"))

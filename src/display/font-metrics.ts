@@ -109,6 +109,15 @@ export const PRELOAD_CHARS = Array.from({ length: 95 }, (_, i) => String.fromCha
 
 type FontEntry = { spec: FontSpec; widths: Map<string, number>; average: number }
 
+/** Reserved batch keys used by `FontMeasurer` to report rendered DOM sizes of math widgets. */
+export const MATH_WIDTH_BATCH_KEY = "__math_w__"
+export const MATH_HEIGHT_BATCH_KEY = "__math_h__"
+
+/** Stable metrics key for a rendered math formula at font size `px`. */
+export function mathMetricKey(tex: string, display: boolean, px: number): string {
+  return `${display ? "D" : "I"}:${roundPx(px)}:${tex}`
+}
+
 /**
  * Advance widths per font. Filled by the host from renderer measurements.
  *
@@ -119,6 +128,8 @@ type FontEntry = { spec: FontSpec; widths: Map<string, number>; average: number 
  */
 export class FontMetricsTable {
   private readonly fonts = new Map<string, FontEntry>()
+  private readonly mathWidths = new Map<string, number>()
+  private readonly mathHeights = new Map<string, number>()
   version = 0
 
   get size(): number {
@@ -126,8 +137,24 @@ export class FontMetricsTable {
   }
 
   merge(batch: Record<string, Record<string, number>>, reset = false): void {
-    if (reset) this.fonts.clear()
+    if (reset) {
+      this.fonts.clear()
+      this.mathWidths.clear()
+      this.mathHeights.clear()
+    }
     for (const [key, widths] of Object.entries(batch)) {
+      if (key === MATH_WIDTH_BATCH_KEY) {
+        for (const [mk, w] of Object.entries(widths)) {
+          if (Number.isFinite(w) && w >= 0) this.mathWidths.set(mk, w)
+        }
+        continue
+      }
+      if (key === MATH_HEIGHT_BATCH_KEY) {
+        for (const [mk, h] of Object.entries(widths)) {
+          if (Number.isFinite(h) && h >= 0) this.mathHeights.set(mk, h)
+        }
+        continue
+      }
       const spec = parseFontKey(key)
       if (!spec) continue
       let entry = this.fonts.get(key)
@@ -141,6 +168,16 @@ export class FontMetricsTable {
       entry.average = averageLowercase(entry.widths) ?? entry.average
     }
     this.version++
+  }
+
+  /** Rendered box size of a math formula at font size `px` (measured by DOM host, else estimated). */
+  mathSize(tex: string, display: boolean, px: number): { width: number; height: number } {
+    const key = mathMetricKey(tex, display, px)
+    const width = this.mathWidths.get(key)
+    const height = this.mathHeights.get(key)
+    if (width != null && height != null) return { width, height }
+    const est = estimateMathSize(tex, display, px)
+    return { width: width ?? est.width, height: height ?? est.height }
   }
 
   /** True when `ch` has a measured advance in the font `key`. */
@@ -205,4 +242,23 @@ function estimateGlyph(ch: string, average: number): number {
     || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60)
     || (cp >= 0x1f300 && cp <= 0x1faff))) return average * 2
   return average
+}
+
+/** First-frame size estimate for a LaTeX expression before the DOM measures it. */
+function estimateMathSize(tex: string, display: boolean, px: number): { width: number; height: number } {
+  const visible = tex
+    .replace(/\\[a-zA-Z]+/g, "x")
+    .replace(/[{}\s^_]/g, "")
+  const chars = Math.max(1, visible.length)
+  const tall = /\\(?:frac|dfrac|tfrac|sum|int|iint|prod|lim|binom|begin)\b/.test(tex)
+  const lineBreaks = (tex.match(/\\\\/g) ?? []).length
+  if (display) {
+    const height = Math.round(px * ((tall ? 2.6 : 1.7) + lineBreaks * 1.6))
+    const width = Math.round(Math.max(px * 1.5, chars * px * 0.65))
+    return { width, height }
+  }
+  return {
+    width: Math.round(Math.max(px * 0.8, chars * px * 0.62)),
+    height: Math.round(px * (tall ? 2.1 : 1.35)),
+  }
 }

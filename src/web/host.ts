@@ -81,6 +81,7 @@ function nodeWatcher(root: string): FsWatcher {
 const STATIC_ROUTES: Record<string, { file: string; type: string }> = {
   "/renderer.js": { file: "client-bridge.js", type: "text/javascript" },
   "/xterm.css": { file: "xterm.css", type: "text/css" },
+  "/katex.min.css": { file: "katex.min.css", type: "text/css" },
 }
 
 /** Browser `UiHost`: Bun HTTP server for static assets + WebSocket for the
@@ -231,16 +232,19 @@ export class WebHost implements UiHost {
         headers: { "Content-Type": route.type },
       })
     }
-    // Bundled fonts (renderer.css @font-face → /fonts/*.woff2). Basename only —
+    // Bundled fonts (renderer.css @font-face → /fonts/*.woff2, KaTeX → /fonts/*). Basename only —
     // no traversal into the source tree.
     if (url.pathname.startsWith("/fonts/")) {
       const name = url.pathname.slice("/fonts/".length)
-      if (/^[A-Za-z0-9._-]+\.woff2$/.test(name)) {
-        const f = Bun.file(join(fontsDir(), name))
-        if (await f.exists()) {
-          return new Response(f, {
-            headers: { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=31536000, immutable" },
-          })
+      if (/^[A-Za-z0-9._-]+\.(?:woff2|woff|ttf)$/.test(name)) {
+        const mime = name.endsWith(".woff2") ? "font/woff2" : name.endsWith(".woff") ? "font/woff" : "font/ttf"
+        for (const dir of [fontsDir(), join(this.distDir, "fonts")]) {
+          const f = Bun.file(join(dir, name))
+          if (await f.exists()) {
+            return new Response(f, {
+              headers: { "Content-Type": mime, "Cache-Control": "public, max-age=31536000, immutable" },
+            })
+          }
         }
       }
       return new Response("not found", { status: 404 })

@@ -3,7 +3,7 @@ import { getCustom } from "../runtime/custom"
 import { modeFeature } from "../modes/mode"
 import { sameChunkStyle, type ThemedChunk, type ThemedText } from "./themed-text"
 import { gutterPrefixLen } from "./click-to-point"
-import { adaptivePrefixLen, chunkWidths, padSpaceWidth, prefixPadSpaces, wrapLinePx, type DisplayImage, type PixelWrapLayout } from "./pixel-wrap"
+import { adaptivePrefixLen, chunkWidths, padSpaceWidth, prefixPadSpaces, wrapLinePx, type DisplayImage, type DisplayInlineMath, type DisplayMath, type PixelWrapLayout } from "./pixel-wrap"
 
 const MARKDOWN_FILL_COLUMN = "markdown-fill-column"
 const MARKDOWN_VISUAL_FILL = "markdown-visual-fill-column-mode"
@@ -21,6 +21,10 @@ export type DisplayFilterResult = {
   lineKinds?: ReadonlyArray<string | undefined>
   /** Image drawn under a display line (inline images), by display line. */
   lineImages?: ReadonlyArray<DisplayImage | undefined>
+  /** Display-math block rendered on/under a display line, by display line. */
+  lineMath?: ReadonlyArray<DisplayMath | undefined>
+  /** Inline math atoms in `text`, each at its single `\uFFFC` placeholder offset. */
+  inlineMath?: ReadonlyArray<DisplayInlineMath>
 }
 
 /** Buffer text projected through the mode display filter (if any). */
@@ -44,16 +48,25 @@ export function applyRestrictionDisplayFilter(buffer: BufferModel, filter: Displ
   const text = baseText.slice(displayStart, displayEnd)
   let lineKinds = filter?.lineKinds
   let lineImages = filter?.lineImages
-  if (lineKinds || lineImages) {
+  let lineMath = filter?.lineMath
+  if (lineKinds || lineImages || lineMath) {
     let firstLine = 0
     for (let i = baseText.indexOf("\n"); i !== -1 && i < displayStart; i = baseText.indexOf("\n", i + 1)) firstLine++
     lineKinds = lineKinds?.slice(firstLine)
     lineImages = lineImages?.slice(firstLine)
+    lineMath = lineMath?.slice(firstLine)
   }
+  const inlineMath = filter?.inlineMath
+    ? filter.inlineMath
+      .filter(m => m.offset >= displayStart && m.offset < displayEnd)
+      .map(m => ({ ...m, offset: m.offset - displayStart }))
+    : undefined
   return {
     text,
     ...(lineKinds ? { lineKinds } : {}),
     ...(lineImages ? { lineImages } : {}),
+    ...(lineMath ? { lineMath } : {}),
+    ...(inlineMath?.length ? { inlineMath } : {}),
     map: n => Math.max(0, Math.min(displayEnd, baseMap(Math.max(start, Math.min(end, n)))) - displayStart),
     unmap: n => {
       const local = Math.max(0, Math.min(n, text.length))

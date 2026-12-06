@@ -13,6 +13,7 @@ import { FACE_REMAP_KEY } from "./face-resolve"
 import type { ThemedText } from "./themed-text"
 import { TERMINAL_SURFACE_LOCAL, type TerminalSurfaceModel } from "./terminal-surface"
 import { applyRestrictionDisplayFilter, type DisplayFilterResult } from "./display-wrap"
+import type { DisplayInlineMath, DisplayMath } from "./pixel-wrap"
 import { tabBarLayout, tabBarVisible, type TabBarItem } from "./tab-bar"
 import { logicalRightMargin, type LogicalRightMargin } from "./right-margin"
 
@@ -56,6 +57,10 @@ export type LogicalPane = {
   displayLineKinds?: ReadonlyArray<string | undefined>
   /** Inline image under each display line, from the display filter. */
   displayLineImages?: ReadonlyArray<{ src: string; width: number; height: number } | undefined>
+  /** Display-math block rendered on/under each display line, from the display filter. */
+  displayLineMath?: ReadonlyArray<DisplayMath | undefined>
+  /** Inline math atoms in `displayText`, from the display filter. */
+  displayInlineMath?: ReadonlyArray<DisplayInlineMath>
   /** Font-lock + LSP + overlay-source + isearch spans, buffer-absolute. Region
    *  is *not* included here — derive it from `point`/`mark`. */
   spans: TextSpan[]
@@ -264,6 +269,8 @@ function buildLogicalPane(editor: Editor, leaf: WindowLeaf, selectedWindowId: st
     displayUnmap: filt?.unmap,
     ...(filt?.lineKinds ? { displayLineKinds: filt.lineKinds } : {}),
     ...(filt?.lineImages ? { displayLineImages: filt.lineImages } : {}),
+    ...(filt?.lineMath ? { displayLineMath: filt.lineMath } : {}),
+    ...(filt?.inlineMath ? { displayInlineMath: filt.inlineMath } : {}),
     spans,
     fontLockSpans,
     point,
