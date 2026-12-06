@@ -7,6 +7,23 @@ import { Keymap } from "../../src/kernel/keymap"
 import { lspMakeTextDocumentIdentifier } from "../../src/lsp/lsp-protocol"
 import { pointToPosition } from "../../src/lsp/positions"
 import { registerLeanClient } from "../../src/lsp/clients/lean"
+import {
+  describeLeanCharAtPoint,
+  expandLeanAbbreviationAtPoint,
+  installLeanInputMethod,
+  leanAbbreviationCompletions,
+  leanAbbreviationsForSymbol,
+  lookupLeanAbbreviation,
+  onLeanInputPostCommand,
+} from "./input-method"
+
+export {
+  describeLeanCharAtPoint,
+  expandLeanAbbreviationAtPoint,
+  leanAbbreviationCompletions,
+  leanAbbreviationsForSymbol,
+  lookupLeanAbbreviation,
+}
 
 export const LEAN_INFO_BUFFER = "*lean-info*"
 export const LEAN_GOAL_DEBOUNCE_MS = 200
@@ -146,15 +163,23 @@ export function cancelPendingGoalUpdate(editor: Editor): void {
 
 export function install(editor: Editor, ctx: PluginContext = createPluginContext(editor)): void {
   registerLeanClient()
+  installLeanInputMethod(editor, ctx)
 
   const keymap = new Keymap("lean4-map")
   keymap.bind("C-c C-i", "lean4-toggle-info")
+  keymap.bind("C-c C-k", "lean4-show-key")
+  keymap.bind("C-\\", "lean4-toggle-input-method")
+  keymap.bind("tab", "lean4-tab-or-expand")
+  keymap.bind("C-i", "lean4-tab-or-expand")
   defineMode({
     name: "lean4",
     parent: "prog-mode",
     commentStart: "--",
     keymap,
     fontLock: leanFontLock,
+    onEnter: buffer => {
+      buffer.minorModes.add("lean4-input-mode")
+    },
   })
 
   ctx.minorMode({
@@ -179,6 +204,7 @@ export function install(editor: Editor, ctx: PluginContext = createPluginContext
   }, "Toggle the *lean-info* goal display for the current buffer.")
 
   ctx.hook("post-command-hook", ({ editor, buffer }) => {
+    onLeanInputPostCommand(editor, buffer)
     scheduleGoalUpdate(editor, buffer)
   })
   ctx.onDispose(() => cancelPendingGoalUpdate(editor))

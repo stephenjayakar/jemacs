@@ -170,3 +170,95 @@ test("C-c C-i toggles lean4-info-mode and refreshes immediately on enable", asyn
   await editor.run("lean4-toggle-info")
   expect(editor.isMinorModeEnabled("lean4-info-mode", buffer)).toBe(false)
 })
+
+async function typeText(editor: ReturnType<typeof makeEditor>, text: string): Promise<void> {
+  for (const ch of text) {
+    await editor.handleKey({ name: ch === " " ? "space" : ch, sequence: ch })
+  }
+}
+
+test("lean4-input-mode expands backslash Unicode abbreviations as you type", async () => {
+  const editor = makeEditor()
+  editors.push(editor)
+  install(editor)
+  const buffer = editor.scratch("Compose.lean", "", "text")
+  editor.enterMode(buffer, "lean4")
+  expect(editor.isMinorModeEnabled("lean4-input-mode", buffer)).toBe(true)
+
+  // Immediate unique match (\forall) and delimiter-committed matches (\a, \b, \g, \to).
+  await typeText(editor, "def compose (\\a \\b \\g : Type) (f : \\a \\to \\b) : \\forall x, x")
+  expect(buffer.text).toBe("def compose (α β γ : Type) (f : α → β) : ∀ x, x")
+})
+
+test("lean4-input-mode supports chained \\a\\to\\b, punctuation commit, $CURSOR placement, and escaped \\\\", async () => {
+  const editor = makeEditor()
+  editors.push(editor)
+  install(editor)
+  const buffer = editor.scratch("Chain.lean", "", "text")
+  editor.enterMode(buffer, "lean4")
+
+  await typeText(editor, "\\a\\to\\b ")
+  expect(buffer.text).toBe("α→β ")
+
+  buffer.setText("")
+  await typeText(editor, "(\\a)")
+  expect(buffer.text).toBe("(α)")
+
+  // $CURSOR template: \<> inserts ⟨⟩ with cursor inside.
+  buffer.setText("")
+  await typeText(editor, "\\<>a, b")
+  expect(buffer.text).toBe("⟨a, b⟩")
+
+  // Escaped backslash \\ collapses to a literal \ without triggering \a.
+  buffer.setText("")
+  await typeText(editor, "\\\\a ")
+  expect(buffer.text).toBe("\\a ")
+})
+
+test("lean4-input-mode expands on TAB and RET, toggles with C-\\, and describes symbols with C-c C-k", async () => {
+  const editor = makeEditor()
+  editors.push(editor)
+  install(editor)
+  const buffer = editor.scratch("Keys.lean", "", "text")
+  editor.enterMode(buffer, "lean4")
+
+  // TAB expands without adding a space.
+  await typeText(editor, "\\to")
+  await editor.handleKey({ name: "tab" })
+  expect(buffer.text).toBe("→")
+
+  // Unique prefix expansion on TAB.
+  buffer.setText("")
+  await typeText(editor, "\\foral")
+  await editor.handleKey({ name: "tab" })
+  expect(buffer.text).toBe("∀")
+
+  // RET commits pending abbreviation before inserting newline.
+  buffer.setText("")
+  await typeText(editor, "\\a")
+  await editor.handleKey({ name: "return" })
+  expect(buffer.text).toBe("α\n")
+
+  // C-c C-k shows how to type the symbol at point.
+  const messages: string[] = []
+  editor.events.on("message", ({ text }) => { if (text) messages.push(text) })
+  buffer.point = 0
+  await editor.run("lean4-show-key")
+  expect(messages.at(-1)).toContain("\\a")
+
+  // C-\ disables lean4-input-mode.
+  await editor.run("lean4-toggle-input-method")
+  expect(editor.isMinorModeEnabled("lean4-input-mode", buffer)).toBe(false)
+  buffer.setText("")
+  await typeText(editor, "\\a \\to \\forall")
+  expect(buffer.text).toBe("\\a \\to \\forall")
+})
+
+test("lean4-input-mode is inactive outside lean4 buffers", async () => {
+  const editor = makeEditor()
+  editors.push(editor)
+  install(editor)
+  const buffer = editor.scratch("plain.txt", "", "text")
+  await typeText(editor, "\\a \\to \\forall")
+  expect(buffer.text).toBe("\\a \\to \\forall")
+})
