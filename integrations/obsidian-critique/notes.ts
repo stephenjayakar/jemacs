@@ -96,7 +96,11 @@ function decorations(view: EditorView, host: NoteHost): DecorationSet {
   for (const c of parseCritiqueComments(view.state.doc.toString())) {
     // Like Obsidian's own markup: show the raw comment while the cursor is in it.
     const active = ranges.some(r => r.from <= c.end && r.to >= c.start)
-    out.push(Decoration.widget({ widget: new NoteWidget(c, active, host), side: -1 }).range(c.start))
+    // side 1, not -1: Obsidian sizes a list item's hanging indent from
+    // coordsAtPos(end of "* ", 1). A note before that position (side -1) gets
+    // counted as part of the bullet, and the stale indent sticks after the note
+    // floats into the margin, squeezing wrapped lines into a narrow column.
+    out.push(Decoration.widget({ widget: new NoteWidget(c, active, host), side: 1 }).range(c.start))
     if (c.syntax === "critic" && c.highlightStart != null && c.highlightEnd != null && c.highlightEnd > c.highlightStart) {
       out.push(highlight.range(c.highlightStart, c.highlightEnd))
     }

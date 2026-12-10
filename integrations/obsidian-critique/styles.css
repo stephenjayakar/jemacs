@@ -40,7 +40,9 @@ body {
 }
 .critique-note {
   display: inline;
-  margin: 0 4px;
+  /* No left margin: Obsidian measures a list item's hanging indent at the
+     note's left edge, so a margin there would shift wrapped lines. */
+  margin: 0 4px 0 0;
   padding: 0 4px;
   border-left: 2px solid var(--text-highlight-bg);
   color: var(--text-muted);
