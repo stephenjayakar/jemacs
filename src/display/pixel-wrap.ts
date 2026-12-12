@@ -68,6 +68,23 @@ export type DisplayMath = { tex: string; display: boolean; preview?: boolean }
 /** An inline math atom at a single `\uFFFC` placeholder offset in display text. */
 export type DisplayInlineMath = { offset: number; tex: string; display: boolean; fg?: string }
 
+/** Column alignment of a GFM markdown table. */
+export type DisplayTableAlign = "left" | "center" | "right" | "none"
+
+/** One inline run inside a rendered markdown table cell. */
+export type DisplayTableRun =
+  | { text: string; bold?: boolean; italic?: boolean; strike?: boolean; code?: boolean; link?: boolean; highlight?: boolean }
+  | { math: string; display?: boolean }
+  | { br: true }
+
+/** A GFM pipe table rendered as a formatted HTML table in place of its source lines. */
+export type DisplayTable = {
+  headers: DisplayTableRun[][]
+  rows: DisplayTableRun[][][]
+  alignments: DisplayTableAlign[]
+  key: string
+}
+
 /** Vertical padding around a rendered display-math block (matches renderer.css). */
 const MATH_BLOCK_PAD_PX = 16
 const MATH_PREVIEW_EXTRA_PX = 26
@@ -77,6 +94,12 @@ export function mathBlockPx(layout: Pick<PixelWrapLayout, "theme" | "buffer" | "
   const bodyPx = fontSpecFor(styleToChunk(resolveFace("default", layout.theme, layout.buffer)), layout.defaults).px
   const measured = layout.metrics.mathSize(math.tex, math.display, bodyPx).height
   return Math.round(measured + (math.preview ? MATH_PREVIEW_EXTRA_PX : MATH_BLOCK_PAD_PX))
+}
+
+/** Px height of a rendered markdown table block (measured by DOM host, else estimated). */
+export function tableBlockPx(layout: Pick<PixelWrapLayout, "theme" | "buffer" | "defaults" | "metrics" | "columnPx">, table: DisplayTable): number {
+  const bodyPx = fontSpecFor(styleToChunk(resolveFace("default", layout.theme, layout.buffer)), layout.defaults).px
+  return Math.round(layout.metrics.tableHeight(table.key, table.rows.length + 1, layout.columnPx, bodyPx))
 }
 
 /** Tallest an inline image draws, and the gap around it: a screenshot should
@@ -125,7 +148,7 @@ const LIST_BULLET = "\u2981"
 export function rowDecoration(layout: Pick<PixelWrapLayout, "theme" | "buffer" | "defaults" | "metrics">, kind: string | undefined): RowDecoration {
   if (!kind) return NO_DECORATION
   if (kind === "quote") return { insetPx: QUOTE_INSET_PX, insetRightPx: 0, padTopPx: 0 }
-  if (kind === "code" || kind === "code-fence-open" || kind === "code-fence-close" || kind === "math-source") {
+  if (kind === "code" || kind === "code-fence-open" || kind === "code-fence-close" || kind === "math-source" || kind === "table-source") {
     return { insetPx: CODE_INSET_PX, insetRightPx: CODE_INSET_PX, padTopPx: 0 }
   }
   const heading = /^heading-([1-6])$/.exec(kind)
@@ -364,6 +387,7 @@ export function pixelRowCounts(
   images?: ReadonlyArray<DisplayImage | undefined>,
   lineMath?: ReadonlyArray<DisplayMath | undefined>,
   inlineMath?: ReadonlyArray<DisplayInlineMath>,
+  lineTables?: ReadonlyArray<DisplayTable | undefined>,
 ): PixelLineCosts {
   const starts: number[] = new Array(lines.length)
   for (let i = 0, o = 0; i < lines.length; i++) { starts[i] = o; o += lines[i]!.length + 1 }
@@ -409,10 +433,15 @@ export function pixelRowCounts(
     rowCounts.set(i, pixelRowRanges(layout, lines[i]!, buckets.get(i) ?? [], kind, lineAtoms).length)
     const image = images?.[i]
     const math = lineMath?.[i]
+    const table = lineTables?.[i]
     let pad = rowDecoration(layout, kind).padTopPx + (image ? imageBlockPx(layout, image) : 0)
     if (math) {
       const h = mathBlockPx(layout, math)
       pad += math.preview ? h : Math.max(0, h - baseLinePx)
+    }
+    if (table) {
+      const h = tableBlockPx(layout, table)
+      pad += Math.max(0, h - baseLinePx)
     }
     if (lineAtoms?.length) {
       let maxInlineExtra = 0

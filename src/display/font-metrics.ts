@@ -109,13 +109,19 @@ export const PRELOAD_CHARS = Array.from({ length: 95 }, (_, i) => String.fromCha
 
 type FontEntry = { spec: FontSpec; widths: Map<string, number>; average: number }
 
-/** Reserved batch keys used by `FontMeasurer` to report rendered DOM sizes of math widgets. */
+/** Reserved batch keys used by `FontMeasurer` to report rendered DOM sizes of math and table widgets. */
 export const MATH_WIDTH_BATCH_KEY = "__math_w__"
 export const MATH_HEIGHT_BATCH_KEY = "__math_h__"
+export const TABLE_HEIGHT_BATCH_KEY = "__table_h__"
 
 /** Stable metrics key for a rendered math formula at font size `px`. */
 export function mathMetricKey(tex: string, display: boolean, px: number): string {
   return `${display ? "D" : "I"}:${roundPx(px)}:${tex}`
+}
+
+/** Stable metrics key for a rendered markdown table at column width `columnPx` and font size `px`. */
+export function tableMetricKey(tableKey: string, columnPx: number, px: number): string {
+  return `${Math.round(columnPx)}:${roundPx(px)}:${tableKey}`
 }
 
 /**
@@ -130,6 +136,7 @@ export class FontMetricsTable {
   private readonly fonts = new Map<string, FontEntry>()
   private readonly mathWidths = new Map<string, number>()
   private readonly mathHeights = new Map<string, number>()
+  private readonly tableHeights = new Map<string, number>()
   version = 0
 
   get size(): number {
@@ -141,6 +148,7 @@ export class FontMetricsTable {
       this.fonts.clear()
       this.mathWidths.clear()
       this.mathHeights.clear()
+      this.tableHeights.clear()
     }
     for (const [key, widths] of Object.entries(batch)) {
       if (key === MATH_WIDTH_BATCH_KEY) {
@@ -152,6 +160,12 @@ export class FontMetricsTable {
       if (key === MATH_HEIGHT_BATCH_KEY) {
         for (const [mk, h] of Object.entries(widths)) {
           if (Number.isFinite(h) && h >= 0) this.mathHeights.set(mk, h)
+        }
+        continue
+      }
+      if (key === TABLE_HEIGHT_BATCH_KEY) {
+        for (const [tk, h] of Object.entries(widths)) {
+          if (Number.isFinite(h) && h >= 0) this.tableHeights.set(tk, h)
         }
         continue
       }
@@ -178,6 +192,15 @@ export class FontMetricsTable {
     if (width != null && height != null) return { width, height }
     const est = estimateMathSize(tex, display, px)
     return { width: width ?? est.width, height: height ?? est.height }
+  }
+
+  /** Rendered box height of a markdown table at column width `columnPx` and font size `px`. */
+  tableHeight(tableKey: string, totalRows: number, columnPx: number, px: number): number {
+    const key = tableMetricKey(tableKey, columnPx, px)
+    const measured = this.tableHeights.get(key)
+    if (measured != null) return measured
+    const rowPx = Math.round(px * 0.92 * 1.45 + 15)
+    return Math.max(1, totalRows) * rowPx + 18
   }
 
   /** True when `ch` has a measured advance in the font `key`. */

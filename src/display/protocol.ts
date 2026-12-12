@@ -9,6 +9,7 @@ import type { ViewportSize } from "./viewport"
 import type { FontMetricsTable } from "./font-metrics"
 import type { RightMarginHit } from "./right-margin"
 import type { TabBarItem } from "./tab-bar"
+import type { DisplayTable } from "./pixel-wrap"
 
 export type DisplayChunk = ThemedText
 export type { CanvasShapeModel, CanvasSurfaceModel, TableSurfaceModel, WebNodeModel, WebSurfaceModel } from "../kernel/extension-points"
@@ -69,6 +70,8 @@ export type RowDecorationModel = {
   image?: { src: string; widthPx: number; heightPx: number }
   /** Display LaTeX math block rendered in or under the line's last row. */
   math?: { tex: string; display: boolean; preview?: boolean; fontPx?: number; fg?: string }
+  /** Formatted markdown table rendered in place of a collapsed table block. */
+  table?: DisplayTable & { fontPx?: number; fg?: string; family?: string; columnPx?: number }
 }
 
 export type ChildFrameModel = {

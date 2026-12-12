@@ -15,7 +15,7 @@ import { fontSpecFor } from "./font-metrics"
 import { CURSOR_GLYPH, CURSOR_MARKER_ZERO_WIDTH, extendRowBackgrounds, extractCursorMarker, plainThemedText, sameChunkStyle, styleToChunk, unitalicizeCharAt, type ThemedChunk, type ThemedText } from "./themed-text"
 import { contentAreaLines, windowBodyLines, type ViewportSize } from "./viewport"
 import { paneWrapLayoutFor, wrapBodyRowsWithMap } from "./display-wrap"
-import { imageBox, pixelRowCounts, pixelWrapFor, rowDecoration, type DisplayImage, type DisplayMath, type PixelWrapLayout } from "./pixel-wrap"
+import { imageBox, pixelRowCounts, pixelWrapFor, rowDecoration, type DisplayImage, type DisplayMath, type DisplayTable, type PixelWrapLayout } from "./pixel-wrap"
 import type { RowDecorationModel } from "./protocol"
 import { appendRightMargin, fitRightMargin, type RightMarginHit } from "./right-margin"
 import {
@@ -231,8 +231,9 @@ function layoutLeafPane(
   const lineKinds = pixel ? pane.displayLineKinds : undefined
   const lineImages = pixel ? pane.displayLineImages : undefined
   const lineMath = pixel ? pane.displayLineMath : undefined
+  const lineTables = pixel ? pane.displayLineTables : undefined
   const inlineMath = pixel ? pane.displayInlineMath : undefined
-  const pixelCosts = pixel ? pixelRowCounts(pixel, dLines, dFontLockSpans, lineRange.fromLine, lineRange.toLine, lineKinds, lineImages, lineMath, inlineMath) : undefined
+  const pixelCosts = pixel ? pixelRowCounts(pixel, dLines, dFontLockSpans, lineRange.fromLine, lineRange.toLine, lineKinds, lineImages, lineMath, inlineMath, lineTables) : undefined
   const wrappedRows = useVisualWeights ? undefined : computeWrappedLineRows(dLines, {
     wrapCols: wrapLayout.wrapCols,
     gutterPrefixLen: wrapLayout.gutterPrefixLen,
@@ -333,8 +334,8 @@ function layoutLeafPane(
   // continuation row above it). Omitted when no line wrapped, so the common
   // case keeps the previous (identical) mapping and a smaller wire payload.
   if (wrapped.rows.some((r, i) => r.line !== i)) clickState.wrappedRows = wrapped.rows
-  const rowDecorations = pixel && (lineKinds || lineMath)
-    ? rowDecorationsFor(pixel, wrapped.rows, line => lineKinds?.[startLine + line], line => lineImages?.[startLine + line], line => lineMath?.[startLine + line])
+  const rowDecorations = pixel && (lineKinds || lineMath || lineTables)
+    ? rowDecorationsFor(pixel, wrapped.rows, line => lineKinds?.[startLine + line], line => lineImages?.[startLine + line], line => lineMath?.[startLine + line], line => lineTables?.[startLine + line])
     : undefined
   // A pixel-wrapped column is centred by the host in px (`textColumn`), not by
   // leading spaces: a space in a proportional font is not one column wide, so
@@ -505,13 +506,14 @@ function rowDecorationsFor(
   kindOf: (line: number) => string | undefined,
   imageOf: (line: number) => DisplayImage | undefined = () => undefined,
   mathOf: (line: number) => DisplayMath | undefined = () => undefined,
+  tableOf: (line: number) => DisplayTable | undefined = () => undefined,
 ): Array<RowDecorationModel | null> {
-  let bodyMathFace: { fontPx: number; fg?: string } | undefined
+  let bodyMathFace: { fontPx: number; fg?: string; family?: string } | undefined
   const mathStyle = () => {
     if (!bodyMathFace) {
       const face = resolveFace("default", pixel.theme, pixel.buffer)
-      const fontPx = fontSpecFor(styleToChunk(face), pixel.defaults).px
-      bodyMathFace = { fontPx, ...(face?.fg ? { fg: face.fg } : {}) }
+      const spec = fontSpecFor(styleToChunk(face), pixel.defaults)
+      bodyMathFace = { fontPx: spec.px, ...(face?.fg ? { fg: face.fg } : {}), ...(spec.family ? { family: spec.family } : {}) }
     }
     return bodyMathFace
   }
@@ -519,14 +521,15 @@ function rowDecorationsFor(
     const kind = kindOf(row.line)
     const image = imageOf(row.line)
     const math = mathOf(row.line)
-    if (!kind && !image && !math) return null
+    const table = tableOf(row.line)
+    if (!kind && !image && !math && !table) return null
     const d = rowDecoration(pixel, kind)
     // By offset, not index: the top visible row can be a continuation of a
     // line that starts above the window, and that row gets no top padding.
     const first = row.start === 0
     const last = i === rows.length - 1 || rows[i + 1]!.line !== row.line
     return {
-      kind: kind ?? (math ? "math-block" : "image"),
+      kind: kind ?? (table ? "table-block" : math ? "math-block" : "image"),
       first,
       last,
       ...(d.insetPx ? { insetPx: d.insetPx } : {}),
@@ -535,6 +538,7 @@ function rowDecorationsFor(
       ...(d.guides ? { guides: d.guides } : {}),
       ...(last && image ? { image: { src: image.src, ...imageBox(pixel, image) } } : {}),
       ...(last && math ? { math: { ...math, ...mathStyle() } } : {}),
+      ...(last && table ? { table: { ...table, ...mathStyle(), columnPx: pixel.columnPx } } : {}),
     }
   })
 }

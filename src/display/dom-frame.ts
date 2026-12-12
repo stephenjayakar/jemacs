@@ -4,7 +4,8 @@ import type { TerminalCell, TerminalSurfaceModel } from "./terminal-surface"
 import type { CanvasSurfaceModel, WebNodeModel } from "../kernel/extension-points"
 
 import katex from "katex"
-import { cssFontWeight, mathMetricKey } from "./font-metrics"
+import { cssFontWeight, mathMetricKey, tableMetricKey } from "./font-metrics"
+import type { DisplayTableRun } from "./pixel-wrap"
 import { rowExtendFills } from "./themed-text"
 import type { RowDecorationModel } from "./protocol"
 export type SerializedChunk = SerializedThemedText["chunks"][number]
@@ -276,6 +277,7 @@ export function renderBodyRows(
     row.style.minHeight = minHeight ? `${minHeight}px` : ""
     if (decoration?.image) appendInlineImage(row, decoration.image)
     if (decoration?.math) appendInlineMathBlock(row, decoration.math, options)
+    if (decoration?.table) appendInlineTableBlock(row, decoration.table, options)
     rowSignatures.set(row, signature)
     rows.push(row)
   }
@@ -299,7 +301,7 @@ export function renderBodyRows(
 }
 
 function decorationSignature(d: RowDecorationModel | null): string {
-  return d ? `\u0002${d.kind}${d.first ? "f" : ""}${d.last ? "l" : ""}|${d.insetPx ?? ""}|${d.insetRightPx ?? ""}|${d.padTopPx ?? ""}|${d.image ? `${d.image.src}@${d.image.widthPx}x${d.image.heightPx}` : ""}|${d.math ? `${d.math.display ? "D" : "I"}${d.math.preview ? "P" : ""}:${d.math.fontPx ?? ""}:${d.math.fg ?? ""}:${d.math.tex}` : ""}|${d.guides ? `${d.guides.startPx},${d.guides.stepPx},${d.guides.count}` : ""}` : ""
+  return d ? `\u0002${d.kind}${d.first ? "f" : ""}${d.last ? "l" : ""}|${d.insetPx ?? ""}|${d.insetRightPx ?? ""}|${d.padTopPx ?? ""}|${d.image ? `${d.image.src}@${d.image.widthPx}x${d.image.heightPx}` : ""}|${d.math ? `${d.math.display ? "D" : "I"}${d.math.preview ? "P" : ""}:${d.math.fontPx ?? ""}:${d.math.fg ?? ""}:${d.math.tex}` : ""}|${d.table ? `${d.table.key}:${d.table.fontPx ?? ""}:${d.table.fg ?? ""}:${Math.round(d.table.columnPx ?? 0)}` : ""}|${d.guides ? `${d.guides.startPx},${d.guides.stepPx},${d.guides.count}` : ""}` : ""
 }
 
 /**
@@ -378,6 +380,96 @@ function appendInlineMathBlock(
   row.appendChild(div)
 }
 
+/**
+ * Formatted GFM markdown table rendered in place of a collapsed table block.
+ * Skipped by row text-offset walkers; clicking anywhere on it hits its parent
+ * `.body-row`, moving point into the table so it expands to source for editing.
+ */
+function appendInlineTableBlock(
+  row: HTMLElement,
+  table: NonNullable<RowDecorationModel["table"]>,
+  options: { textScale?: number; defaultFontPx?: number },
+): void {
+  const wrap = document.createElement("div")
+  wrap.className = "inline-table-block"
+  const fontPx = table.fontPx ?? (options.defaultFontPx ?? DOM_FRAME_BODY_FONT_PX) * (options.textScale ?? 1)
+  wrap.style.fontSize = `${fontPx}px`
+  if (table.fg) wrap.style.color = table.fg
+  if (table.family) wrap.style.fontFamily = table.family
+  const key = tableMetricKey(table.key, table.columnPx ?? 0, fontPx)
+  if (wrap.dataset) wrap.dataset.tableKey = key
+  else wrap.setAttribute?.("data-table-key", key)
+
+  const tableEl = document.createElement("table")
+  tableEl.className = "md-table"
+
+  const thead = document.createElement("thead")
+  const headTr = document.createElement("tr")
+  for (let c = 0; c < table.headers.length; c++) {
+    const th = document.createElement("th")
+    const align = table.alignments[c]
+    if (align && align !== "none") th.style.textAlign = align
+    appendTableCellRuns(th, table.headers[c]!)
+    headTr.appendChild(th)
+  }
+  thead.appendChild(headTr)
+  tableEl.appendChild(thead)
+
+  if (table.rows.length > 0) {
+    const tbody = document.createElement("tbody")
+    for (const cells of table.rows) {
+      const tr = document.createElement("tr")
+      for (let c = 0; c < cells.length; c++) {
+        const td = document.createElement("td")
+        const align = table.alignments[c]
+        if (align && align !== "none") td.style.textAlign = align
+        appendTableCellRuns(td, cells[c]!)
+        tr.appendChild(td)
+      }
+      tbody.appendChild(tr)
+    }
+    tableEl.appendChild(tbody)
+  }
+
+  wrap.appendChild(tableEl)
+  row.appendChild(wrap)
+}
+
+function appendTableCellRuns(cell: HTMLElement, runs: readonly DisplayTableRun[]): void {
+  for (const run of runs) {
+    if ("br" in run) {
+      cell.appendChild(document.createElement("br"))
+      continue
+    }
+    if ("math" in run) {
+      const span = document.createElement("span")
+      span.className = run.display ? "jemacs-math jemacs-math-display" : "jemacs-math"
+      span.innerHTML = renderMathHtml(run.math, !!run.display)
+      cell.appendChild(span)
+      continue
+    }
+    if (run.code) {
+      const code = document.createElement("code")
+      code.className = "md-table-code"
+      code.textContent = run.text
+      cell.appendChild(code)
+      continue
+    }
+    if (!run.bold && !run.italic && !run.strike && !run.link && !run.highlight) {
+      cell.appendChild(document.createTextNode(run.text))
+      continue
+    }
+    const el = document.createElement(run.highlight ? "mark" : "span")
+    if (run.highlight) el.className = "md-table-highlight"
+    if (run.link) el.classList?.add("md-table-link")
+    if (run.bold) el.style.fontWeight = "600"
+    if (run.italic) el.style.fontStyle = "italic"
+    if (run.strike) el.style.textDecoration = run.link ? "underline line-through" : "line-through"
+    el.textContent = run.text
+    cell.appendChild(el)
+  }
+}
+
 /** rAF handles scheduled by `renderCaret`, cancelled on the next
  *  `presentDomFrame` so the callback never runs against a detached body. */
 const pendingCaretRafs = new Set<number>()
@@ -415,6 +507,7 @@ const isSkippedRowChild = (el: HTMLElement): boolean =>
   hasClass(el, "margin-note")
   || hasClass(el, "inline-image")
   || hasClass(el, "inline-math-block")
+  || hasClass(el, "inline-table-block")
 
 const isAtomicMathChild = (el: HTMLElement): boolean =>
   hasClass(el, "jemacs-math")

@@ -3,7 +3,7 @@ import { getCustom } from "../runtime/custom"
 import { modeFeature } from "../modes/mode"
 import { sameChunkStyle, type ThemedChunk, type ThemedText } from "./themed-text"
 import { gutterPrefixLen } from "./click-to-point"
-import { adaptivePrefixLen, chunkWidths, padSpaceWidth, prefixPadSpaces, wrapLinePx, type DisplayImage, type DisplayInlineMath, type DisplayMath, type PixelWrapLayout } from "./pixel-wrap"
+import { adaptivePrefixLen, chunkWidths, padSpaceWidth, prefixPadSpaces, wrapLinePx, type DisplayImage, type DisplayInlineMath, type DisplayMath, type DisplayTable, type PixelWrapLayout } from "./pixel-wrap"
 
 const MARKDOWN_FILL_COLUMN = "markdown-fill-column"
 const MARKDOWN_VISUAL_FILL = "markdown-visual-fill-column-mode"
@@ -23,6 +23,8 @@ export type DisplayFilterResult = {
   lineImages?: ReadonlyArray<DisplayImage | undefined>
   /** Display-math block rendered on/under a display line, by display line. */
   lineMath?: ReadonlyArray<DisplayMath | undefined>
+  /** Formatted markdown table rendered on a display line, by display line. */
+  lineTables?: ReadonlyArray<DisplayTable | undefined>
   /** Inline math atoms in `text`, each at its single `\uFFFC` placeholder offset. */
   inlineMath?: ReadonlyArray<DisplayInlineMath>
 }
@@ -49,12 +51,14 @@ export function applyRestrictionDisplayFilter(buffer: BufferModel, filter: Displ
   let lineKinds = filter?.lineKinds
   let lineImages = filter?.lineImages
   let lineMath = filter?.lineMath
-  if (lineKinds || lineImages || lineMath) {
+  let lineTables = filter?.lineTables
+  if (lineKinds || lineImages || lineMath || lineTables) {
     let firstLine = 0
     for (let i = baseText.indexOf("\n"); i !== -1 && i < displayStart; i = baseText.indexOf("\n", i + 1)) firstLine++
     lineKinds = lineKinds?.slice(firstLine)
     lineImages = lineImages?.slice(firstLine)
     lineMath = lineMath?.slice(firstLine)
+    lineTables = lineTables?.slice(firstLine)
   }
   const inlineMath = filter?.inlineMath
     ? filter.inlineMath
@@ -66,6 +70,7 @@ export function applyRestrictionDisplayFilter(buffer: BufferModel, filter: Displ
     ...(lineKinds ? { lineKinds } : {}),
     ...(lineImages ? { lineImages } : {}),
     ...(lineMath ? { lineMath } : {}),
+    ...(lineTables ? { lineTables } : {}),
     ...(inlineMath?.length ? { inlineMath } : {}),
     map: n => Math.max(0, Math.min(displayEnd, baseMap(Math.max(start, Math.min(end, n)))) - displayStart),
     unmap: n => {

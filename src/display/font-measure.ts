@@ -10,13 +10,14 @@
  */
 
 import type { SerializedDisplayModel, SerializedPane, SerializedWindowNode } from "./serialize"
-import { MATH_HEIGHT_BATCH_KEY, MATH_WIDTH_BATCH_KEY, PRELOAD_CHARS, domFontDefaults, fontKey, fontSpecFor } from "./font-metrics"
+import { MATH_HEIGHT_BATCH_KEY, MATH_WIDTH_BATCH_KEY, PRELOAD_CHARS, TABLE_HEIGHT_BATCH_KEY, domFontDefaults, fontKey, fontSpecFor } from "./font-metrics"
 
 export type FontMetricsBatch = Record<string, Record<string, number>>
 
 export class FontMeasurer {
   private readonly known = new Map<string, Set<string>>()
   private readonly knownMath = new Map<string, { w: number; h: number }>()
+  private readonly knownTables = new Map<string, number>()
   private ctx: CanvasRenderingContext2D | null = null
 
   constructor(private readonly send: (batch: FontMetricsBatch, reset: boolean) => void) {
@@ -46,6 +47,7 @@ export class FontMeasurer {
     const batch = this.measure(want) ?? {}
     let any = Object.keys(batch).length > 0
     if (this.measureMountedMath(batch)) any = true
+    if (this.measureMountedTables(batch)) any = true
     if (any) this.send(batch, false)
   }
 
@@ -54,9 +56,11 @@ export class FontMeasurer {
     for (const [key, chars] of this.known) want.set(key, new Set(chars))
     this.known.clear()
     this.knownMath.clear()
+    this.knownTables.clear()
     const batch = this.measure(want) ?? {}
     let any = Object.keys(batch).length > 0
     if (this.measureMountedMath(batch)) any = true
+    if (this.measureMountedTables(batch)) any = true
     if (any) this.send(batch, true)
   }
 
@@ -78,6 +82,27 @@ export class FontMeasurer {
       this.knownMath.set(key, { w, h })
       ;(batch[MATH_WIDTH_BATCH_KEY] ??= {})[key] = w
       ;(batch[MATH_HEIGHT_BATCH_KEY] ??= {})[key] = h
+      any = true
+    }
+    return any
+  }
+
+  /** Measure rendered markdown table blocks in the live DOM so scroll row costs match Chromium. */
+  private measureMountedTables(batch: FontMetricsBatch): boolean {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false
+    const els = document.querySelectorAll<HTMLElement>("[data-table-key]")
+    if (!els.length) return false
+    let any = false
+    for (const el of Array.from(els)) {
+      const key = el.dataset?.tableKey
+      if (!key) continue
+      const rect = el.getBoundingClientRect()
+      const h = Math.round(rect.height * 10) / 10
+      if (h <= 0) continue
+      const prev = this.knownTables.get(key)
+      if (prev != null && Math.abs(prev - h) < 0.6) continue
+      this.knownTables.set(key, h)
+      ;(batch[TABLE_HEIGHT_BATCH_KEY] ??= {})[key] = h
       any = true
     }
     return any

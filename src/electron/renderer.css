@@ -232,3 +232,82 @@ html, body { margin: 0; height: 100%; font-size: 14px; font-family: var(--jemacs
 .text-column .body-row > .inline-math-block .katex-display {
   margin: 0;
 }
+/* Formatted GFM markdown tables (markdown-render-tables, Obsidian Live Preview). */
+.text-column .body-row.row-table-block {
+  min-height: 0;
+}
+.text-column .body-row.row-table-source {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.text-column .body-row.row-table-source.row-first {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+.text-column .body-row.row-table-source.row-last {
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+.text-column .body-row > .inline-table-block {
+  display: block;
+  width: 100%;
+  padding: 8px 0;
+  white-space: normal;
+  overflow-x: auto;
+  cursor: text;
+}
+.text-column .body-row > .inline-table-block .md-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: inherit;
+  font-size: 0.9em;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.text-column .body-row > .inline-table-block .md-table thead th {
+  font-weight: 600;
+  text-align: left;
+  padding: 7px 12px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-right: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  vertical-align: bottom;
+}
+.text-column .body-row > .inline-table-block .md-table thead th:last-child {
+  border-right: none;
+}
+.text-column .body-row > .inline-table-block .md-table tbody td {
+  padding: 6px 12px;
+  vertical-align: top;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+  border-right: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.text-column .body-row > .inline-table-block .md-table tbody td:last-child {
+  border-right: none;
+}
+.text-column .body-row > .inline-table-block .md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.text-column .body-row > .inline-table-block .md-table tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, currentColor 2.5%, transparent);
+}
+.text-column .body-row > .inline-table-block .md-table .md-table-code {
+  font-family: var(--jemacs-mono);
+  font-size: 0.88em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.text-column .body-row > .inline-table-block .md-table .md-table-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.9;
+}
+.text-column .body-row > .inline-table-block .md-table .md-table-highlight {
+  background: rgba(215, 153, 33, 0.28);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}

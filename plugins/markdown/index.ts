@@ -13,10 +13,11 @@ import { defineMode, enterMode, getMode, modeFeature, type FaceName, type FontLo
 import { registeredTreeSitterLanguages, treeSitterFontLock } from "../../src/modes/tree-sitter"
 import { spawnProcess, writeFileText, type SpawnHandle, type SpawnOptions } from "../../src/platform/runtime"
 import { registerTreeSitterGrammars } from "../tree-sitter-grammars"
-import { PIXEL_DISPLAY_LOCAL, type DisplayInlineMath, type DisplayMath } from "../../src/display/pixel-wrap"
+import { PIXEL_DISPLAY_LOCAL, type DisplayInlineMath, type DisplayMath, type DisplayTable } from "../../src/display/pixel-wrap"
 import { saveContextOptions } from "../../src/core/save-context"
 import { findInlineImage, type InlineImage } from "./inline-images"
 import { mathSpanActive, parseMarkdownMath, type MathSpan } from "./math"
+import { parseMarkdownTables, tableSpanActive, type MarkdownTableSpan } from "./tables"
 import { markdownYankImage } from "./paste-image"
 import { resolveWikiLink, wikiAnchorOffset, wikiLinkOpensExternally, wikiLinks } from "./wiki-links"
 import { yankMediaHandler } from "../../src/runtime/yank-media"
@@ -100,6 +101,7 @@ defcustom(MARKDOWN_GFM_LANGUAGE_HISTORY, "sexp", [] as string[], "Languages used
 defcustom("markdown-gfm-use-electric-backquote", "boolean", true, "When non-nil, typing ``` at BOL in GFM prompts for a fenced code language.", "text")
 defcustom("markdown-enable-highlighting-syntax", "boolean", true, "When non-nil, fontify ==highlighted== text. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
 defcustom("markdown-enable-math", "boolean", true, "When non-nil, fontify and render $...$ and $$...$$ LaTeX math. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
+defcustom("markdown-render-tables", "boolean", true, "When non-nil, render GFM pipe tables as formatted tables in GUI markdown buffers.", "text")
 defcustom("markdown-enable-wiki-links", "boolean", true, "When non-nil, fontify and follow [[wiki links]]. GNU markdown-mode defaults this to nil; jemacs notes are Obsidian vaults.", "text")
 defcustom("markdown-wiki-link-search-subdirectories", "boolean", false, "When non-nil, search for wiki link targets in subdirectories.", "text")
 defcustom("markdown-display-inline-images", "boolean", true, "Replace image links with inline placeholders in the display layer.", "text")
@@ -116,11 +118,14 @@ defvar("markdown-display-hide-functions", [] as MarkdownHideFn[],
 const MARKDOWN_HIDE_MARKUP = "markdown-hide-markup"
 const MARKDOWN_HIDE_URLS = "markdown-hide-urls"
 const MARKDOWN_ENABLE_MATH = "markdown-enable-math"
+const MARKDOWN_RENDER_TABLES = "markdown-render-tables"
 const MARKDOWN_FONTIFY_CODE_BLOCKS = "markdown-fontify-code-blocks-natively"
 const EMPTY_MATH_SPANS: MathSpan[] = []
+const EMPTY_TABLE_SPANS: MarkdownTableSpan[] = []
 
 const fencedBlockCache = new WeakMap<BufferModel, { text: string; blocks: FencedCodeBlock[] }>()
 const mathSpanCache = new WeakMap<BufferModel, { text: string; spans: MathSpan[] }>()
+const tableSpanCache = new WeakMap<BufferModel, { text: string; highlighting: boolean; mathEnabled: boolean; spans: MarkdownTableSpan[] }>()
 
 function fencedCodeBlocksFor(buffer: BufferModel): FencedCodeBlock[] {
   const cached = fencedBlockCache.get(buffer)
@@ -153,6 +158,39 @@ function activeMathIndices(buffer: BufferModel, spans: readonly MathSpan[]): { s
   let key = ""
   for (let i = 0; i < spans.length; i++) {
     if (mathSpanActive(spans[i]!, buffer.point, buffer.mark, buffer.markActive)) {
+      set.add(i)
+      key = key ? `${key},${i}` : `${i}`
+    }
+  }
+  return { set, key }
+}
+
+function markdownTablesEnabled(buffer: BufferModel): boolean {
+  const local = buffer.locals.get(MARKDOWN_RENDER_TABLES)
+  if (typeof local === "boolean") return local
+  return getCustom<boolean>("markdown-render-tables") ?? true
+}
+
+function tableSpansFor(buffer: BufferModel, highlighting: boolean, mathEnabled: boolean): MarkdownTableSpan[] {
+  if (!markdownTablesEnabled(buffer)) return EMPTY_TABLE_SPANS
+  const cached = tableSpanCache.get(buffer)
+  if (cached && cached.text === buffer.text && cached.highlighting === highlighting && cached.mathEnabled === mathEnabled) {
+    return cached.spans
+  }
+  const blocks = fencedCodeBlocksFor(buffer)
+  const fmEnd = markdownFrontMatterEndIn(buffer.text)
+  const mathSpans = mathEnabled ? mathSpansFor(buffer) : EMPTY_MATH_SPANS
+  const spans = parseMarkdownTables(buffer.text, blocks, fmEnd, mathSpans, highlighting, mathEnabled)
+  tableSpanCache.set(buffer, { text: buffer.text, highlighting, mathEnabled, spans })
+  return spans
+}
+
+function activeTableIndices(buffer: BufferModel, spans: readonly MarkdownTableSpan[]): { set: Set<number>; key: string } {
+  if (!spans.length) return { set: EMPTY_INDEX_SET, key: "" }
+  const set = new Set<number>()
+  let key = ""
+  for (let i = 0; i < spans.length; i++) {
+    if (tableSpanActive(spans[i]!, buffer.point, buffer.mark, buffer.markActive)) {
       set.add(i)
       key = key ? `${key},${i}` : `${i}`
     }
@@ -218,6 +256,7 @@ type DisplayFilterResult = {
   lineKinds?: Array<string | undefined>
   lineImages?: Array<InlineImage | undefined>
   lineMath?: Array<DisplayMath | undefined>
+  lineTables?: Array<DisplayTable | undefined>
   inlineMath?: DisplayInlineMath[]
 }
 /** Replace buffer range [start, end) with `display` in the display layer. */
@@ -245,6 +284,8 @@ type DisplayFilterCache = {
   highlighting: boolean
   mathEnabled: boolean
   activeMath: string
+  tablesEnabled: boolean
+  activeTables: string
   ruleWidth: number
   pixel: boolean
   images: string
@@ -345,6 +386,8 @@ function markdownLineKinds(
   mathSpans: readonly MathSpan[] = EMPTY_MATH_SPANS,
   activeMath: ReadonlySet<number> = EMPTY_INDEX_SET,
   hideMarkup = false,
+  tableSpans: readonly MarkdownTableSpan[] = EMPTY_TABLE_SPANS,
+  activeTables: ReadonlySet<number> = EMPTY_INDEX_SET,
 ): Array<string | undefined> {
   const listDepths = markdownListDepths(lines)
   const kinds: Array<string | undefined> = new Array(lines.length)
@@ -364,6 +407,14 @@ function markdownLineKinds(
     } else {
       kinds[span.startLine] = "math-block"
       for (let i = span.startLine + 1; i <= span.endLine; i++) kinds[i] = "math-block"
+    }
+  }
+  for (let idx = 0; idx < tableSpans.length; idx++) {
+    const span = tableSpans[idx]!
+    const expanded = !hideMarkup || activeTables.has(idx)
+    const kind = expanded ? "table-source" : "table-block"
+    for (let i = span.startLine; i <= span.endLine; i++) {
+      if (!kinds[i]) kinds[i] = kind
     }
   }
   for (let i = metadataEnd + 1; i < lines.length; i++) {
@@ -1018,6 +1069,7 @@ function collectMarkupHides(
   pixel = false,
   highlighting = false,
   mathSpans: readonly MathSpan[] = EMPTY_MATH_SPANS,
+  tableSpans: readonly MarkdownTableSpan[] = EMPTY_TABLE_SPANS,
 ): MarkupOp[] {
   const ops: MarkupOp[] = []
   const lines = text.split("\n")
@@ -1043,11 +1095,15 @@ function collectMarkupHides(
       list.push([span.start, span.end])
     }
   }
+  const tableLines = new Uint8Array(lines.length)
+  for (const span of tableSpans) {
+    for (let i = span.startLine; i <= span.endLine && i < lines.length; i++) tableLines[i] = 1
+  }
   const listDepths = pixel ? markdownListDepths(lines) : undefined
 
   const metadataEnd = markdownFrontMatterEnd(lines)
   for (let lineIdx = metadataEnd + 1; lineIdx < lines.length; lineIdx++) {
-    if (mathBlockLines[lineIdx]) continue
+    if (mathBlockLines[lineIdx] || tableLines[lineIdx]) continue
     const line = lines[lineIdx]!
     const lineStart = lineStarts[lineIdx]!
     const lineEnd = lineStart + line.length
@@ -1198,6 +1254,11 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   const activeMath = pixel && hideMarkup && mathSpans.length
     ? activeMathIndices(buffer, mathSpans)
     : { set: EMPTY_INDEX_SET, key: "" }
+  const tablesEnabled = pixel && markdownTablesEnabled(buffer)
+  const tableSpans = tablesEnabled ? tableSpansFor(buffer, highlighting, mathEnabled) : EMPTY_TABLE_SPANS
+  const activeTables = tablesEnabled && hideMarkup && tableSpans.length
+    ? activeTableIndices(buffer, tableSpans)
+    : { set: EMPTY_INDEX_SET, key: "" }
   const cached = buffer.locals.get(MARKDOWN_FILTER_CACHE) as DisplayFilterCache | undefined
   if (cached
     && cached.text === src
@@ -1207,6 +1268,8 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
     && cached.highlighting === highlighting
     && cached.mathEnabled === mathEnabled
     && cached.activeMath === activeMath.key
+    && cached.tablesEnabled === tablesEnabled
+    && cached.activeTables === activeTables.key
     && cached.ruleWidth === ruleWidth
     && cached.pixel === pixel
     && cached.images === markdownImagesKey(buffer)
@@ -1223,6 +1286,22 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   const bufStart: number[] = new Array(L)
   const lineLen: number[] = new Array(L)
   for (let o = 0, i = 0; i < L; i++) { bufStart[i] = o; lineLen[i] = lines[i]!.length; o += lineLen[i]! + 1 }
+
+  const blockTables = new Map<number, DisplayTable>()
+  const tableLineMask = new Uint8Array(L)
+  const tableHideOps: MarkupOp[] = []
+  if (tablesEnabled && hideMarkup && tableSpans.length) {
+    for (let idx = 0; idx < tableSpans.length; idx++) {
+      const span = tableSpans[idx]!
+      for (let l = span.startLine; l <= span.endLine && l < L; l++) tableLineMask[l] = 1
+      if (activeTables.set.has(idx)) continue
+      const sStart = bufStart[span.startLine]!
+      const sEnd = sStart + lineLen[span.startLine]!
+      if (sEnd > sStart) tableHideOps.push({ start: sStart, end: sEnd, display: "" })
+      for (let l = span.startLine + 1; l <= span.endLine && l < L; l++) skipHidden[l] = 1
+      blockTables.set(span.startLine, span.table)
+    }
+  }
 
   const blockMath = new Map<number, DisplayMath>()
   const inlineMathByLine = new Map<number, Array<{ start: number; tex: string; display: boolean }>>()
@@ -1241,7 +1320,7 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
           for (let l = span.startLine + 1; l <= span.endLine && l < L; l++) skipHidden[l] = 1
           blockMath.set(span.startLine, { tex: span.tex, display: true })
         }
-      } else if (!active && span.startLine === span.endLine) {
+      } else if (!active && span.startLine === span.endLine && !tableLineMask[span.startLine]) {
         mathHideOps.push({ start: span.start, end: span.end, display: "\uFFFC" })
         let list = inlineMathByLine.get(span.startLine)
         if (!list) inlineMathByLine.set(span.startLine, list = [])
@@ -1251,16 +1330,17 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   }
 
   // (`parseFencedCodeBlocks` is no longer needed here: fence lines stay visible.)
-  const baseOps = hideMarkup ? collectMarkupHides(src, hideUrls, markdownIsGfmMode(buffer), ruleWidth, pixel, highlighting, mathSpans) : []
-  const allOps = mathHideOps.length || extraHides.length
-    ? mergeMarkupOps([...baseOps, ...mathHideOps, ...extraHides.flat()])
+  const baseOps = hideMarkup ? collectMarkupHides(src, hideUrls, markdownIsGfmMode(buffer), ruleWidth, pixel, highlighting, mathSpans, tableSpans) : []
+  const allOps = mathHideOps.length || tableHideOps.length || extraHides.length
+    ? mergeMarkupOps([...baseOps, ...mathHideOps, ...tableHideOps, ...extraHides.flat()])
     : baseOps
   const markupOps = allOps
-  const sourceKinds = pixel ? markdownLineKinds(lines, fencedCodeBlocksFor(buffer), mathSpans, activeMath.set, hideMarkup) : undefined
+  const sourceKinds = pixel ? markdownLineKinds(lines, fencedCodeBlocksFor(buffer), mathSpans, activeMath.set, hideMarkup, tableSpans, activeTables.set) : undefined
   const images = pixel && hideMarkup ? markdownInlineImages(buffer, lines, sourceKinds!) : undefined
   const lineKinds: Array<string | undefined> | undefined = pixel ? [] : undefined
   let lineImages: Array<InlineImage | undefined> | undefined
   let lineMath: Array<DisplayMath | undefined> | undefined
+  let lineTables: Array<DisplayTable | undefined> | undefined
   let inlineMath: DisplayInlineMath[] | undefined
   const bodyFg = pixel ? (getCustom<string>("markdown-body-foreground") || undefined) : undefined
   const headerColors = pixel ? getCustom<string[]>("markdown-header-colors") : undefined
@@ -1326,6 +1406,7 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
     const dispLineIdx = (lineKinds?.length ?? displayLines.length + 1) - 1
     if (images?.has(i)) (lineImages ??= [])[dispLineIdx] = images.get(i)!
     if (blockMath.has(i)) (lineMath ??= [])[dispLineIdx] = blockMath.get(i)!
+    if (blockTables.has(i)) (lineTables ??= [])[dispLineIdx] = blockTables.get(i)!
     const lineAtoms = inlineMathByLine.get(i)
     if (lineAtoms?.length && rendered) {
       const heading = kind ? /^heading-([1-6])$/.exec(kind) : null
@@ -1383,6 +1464,7 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
   const result: DisplayFilterResult = lineKinds ? { text, map, unmap, lineKinds } : { text, map, unmap }
   if (lineImages) result.lineImages = lineImages
   if (lineMath) result.lineMath = lineMath
+  if (lineTables) result.lineTables = lineTables
   if (inlineMath?.length) result.inlineMath = inlineMath
   buffer.locals.set(MARKDOWN_FILTER_CACHE, {
     pixel,
@@ -1394,6 +1476,8 @@ export function markdownDisplayFilter(buffer: BufferModel): DisplayFilterResult 
     highlighting,
     mathEnabled,
     activeMath: activeMath.key,
+    tablesEnabled,
+    activeTables: activeTables.key,
     ruleWidth,
     extraHides,
     result,

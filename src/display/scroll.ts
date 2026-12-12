@@ -219,7 +219,7 @@ function visualRowsForBuffer(editor: Editor, buffer: BufferModel): number[] | un
   // point on a line the next redisplay scrolls away from.
   const filter = displayFilterForBuffer(buffer)
   const pixelCosts = pixel
-    ? pixelRowCounts(pixel.layout, displayLines, pixel.displaySpans(spans), startLine, Math.min(displayLines.length - 1, endLine), filter?.lineKinds, filter?.lineImages, filter?.lineMath, filter?.inlineMath)
+    ? pixelRowCounts(pixel.layout, displayLines, pixel.displaySpans(spans), startLine, Math.min(displayLines.length - 1, endLine), filter?.lineKinds, filter?.lineImages, filter?.lineMath, filter?.inlineMath, filter?.lineTables)
     : undefined
   return computeLineVisualRows(buffer.text, spans, editor.theme, buffer, textScaleFactor(buffer), {
     wrapCols: wrapLayout.wrapCols,
